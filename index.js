@@ -1262,18 +1262,32 @@ export function apply(ctx, config) {
   // workarounds) because nothing told it the tool existed and its own history
   // was full of "in-session timers do not survive". A tool the model never
   // considers is indistinguishable from a missing tool.
+  //
+  // Two schedulers are visible to a Mattermost agent: the Host's native
+  // `schedule_create` and this plugin's `schedule_job`. The prompt therefore has
+  // to state which one owns a user-facing reminder; otherwise the plugin's
+  // legacy reminder wording competes with native Schedule and wins by accident.
   ctx.inject(['systemPrompt'], (promptCtx) => {
     jobPromptDispose = promptCtx.systemPrompt.section({
       name: 'tool:delayed-jobs',
       // No TOOL_SCHEDULE slot exists; sit immediately after the background-jobs
       // section, which is the neighbouring concept.
       order: promptCtx.systemPrompt.getSectionOrder('TOOL_JOBS') + 1,
-      text: 'For anything that must happen later — a reminder, or checking on work after a delay — '
-        + 'use schedule_job, and manage those with list_jobs / cancel_job. Do NOT implement a delay '
-        + 'with `sleep` in bash or an in-session polling loop: those are reclaimed when this agent is '
-        + 'idle-evicted or the host restarts, so the work silently disappears. A scheduled job is '
-        + 'persisted independently of this agent and still runs after this session goes idle or the '
-        + 'process restarts, so you do not need to stay awake waiting for it.',
+      text: 'Scheduling rules. For anything the user asks to be reminded about, notified about, or told '
+        + 'later — a one-shot reminder ("remind me in 30 minutes"), a fixed-time reminder ("tomorrow '
+        + 'remind me to check the NAS"), or a recurring check that reports back — use the native Host '
+        + 'Schedule tools: schedule_create to create it, and schedule_list / schedule_update / '
+        + 'schedule_delete to manage it. Native Schedule delivers the reminder back into this same '
+        + 'conversation and survives this agent being idle-evicted or the host restarting. '
+        + 'Use schedule_job / list_jobs / cancel_job only when this Mattermost agent must continue or '
+        + 're-check its own work later (type "agent_followup"), or as the fallback when schedule_create '
+        + 'is not in your tool list; do not use schedule_job for a user-facing reminder while native '
+        + 'Schedule is available — the reminder mode in that tool description is legacy compatibility. '
+        + 'schedule_job refuses a session that is not bound to Mattermost. Do NOT implement a delay with '
+        + '`sleep` in bash or an in-session polling loop: those are reclaimed when this agent is '
+        + 'idle-evicted or the host restarts, so the work silently disappears. Both native Schedule and '
+        + 'schedule_job are persisted independently of this agent, so you do not need to stay awake '
+        + 'waiting for either.',
     })
   })
 
