@@ -2,6 +2,7 @@
 
 [English](./README.md) | **简体中文**
 
+
 一个原生的 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）插件，把 Mattermost 变成 DSH agent 的任务入口。
 
 `dsh-mattermost` 不是外部桥接进程：它**加载在 DSH Web 进程内部**，驱动一个同进程内的 agent。只要 DSH Web 进程在运行，Mattermost 与 DSH Web GUI 就在同一个进程里操作同一个活跃 agent/session。
@@ -16,6 +17,37 @@ Mattermost  ──WebSocket──▶  dsh-mattermost  ──▶  DSH Web 进程
                                                       ↕
                                                  DSH Web GUI
 ```
+
+---
+
+## 安全模型（0.3.1）
+
+- **工具 Allowlist（默认拒绝）**：Mattermost agent 只能调用白名单内的工具；未知工具、`bash`/`pwsh`/`write`/`edit`/`plugin_manager`/`subagent`/`workflow`/宿主 `schedule_*`/MCP 资源工具等默认拒绝。
+- **网络工具默认关闭**：`web_fetch`/`web_search` 需显式 `agentNetworkEnabled: true`；插件无法做域名/IP/私网/重定向级别的出口控制。
+- **路径边界**：`read`/`read_image`/`glob`/`grep`/`present` 仅允许插件 workspace 内的路径；`~`、`..`、符号链接逃逸、workspace 根被替换均拒绝。
+- **审批**：审批卡只允许发起人或显式配置的审批人处理。
+- **插件策略不是 OS 隔离**：进程、用户、文件系统、网络仍共享宿主权限。
+- **已知残余风险**：TOCTOU、硬链接、opt-in 后的网络出口、adoption 窗口。0.3.1 将 agent 工作目录对齐到 workspace、加固根身份检查，并压缩 `/dsh-help`；仍为 **CONDITIONAL**，不是生产安全认证。
+
+详见英文 README 的 “Security model (0.3.0)” 一节。
+
+### 安全配置项
+
+`agentPolicyEnabled`（总开关）、`agentAllowTools`/`agentAllowExtra`（默认拒绝白名单）、`agentDenyExtra`（额外拒绝）、`agentSandboxMode`（默认 `read-only`）、`agentApprovalPolicy`（默认 `ask`）、`requireAgentPolicy`（安装失败即拒绝）、`agentNetworkEnabled`/`agentNetworkTools`（网络工具默认关闭）、`singleConsumer`/`consumerStaleMs`（单消费者锁）、`inboundInbox`（入站收据）、`allowCrossUserApproval`（跨用户审批，默认关闭）、`cwd`（默认 `<stateDir>/workspace`）。环境变量映射见 `cordis.patch.yml`。
+
+### 可选 Task Service 命令
+
+`/dsh-task` 需要可选的外部 Task Service（`DSH_TASK_URL`、`DSH_TASK_TOKENS`、`DSH_TASK_HUMANS`、`DSH_TASK_ACTION_SECRET`、`DSH_TASK_ACTION_PORT`、`DSH_EXEC_URL`、`DSH_RECOVERY_URL`）；未配置时命令报告不可用；本地回环回调端点（默认 `127.0.0.1:8741`，可用 `DSH_TASK_ACTION_PORT` 覆盖）由 `apply()` 绑定，受进程级 secret 保护，仅在端口不可用时禁用。
+
+### 运行公开测试
+
+```bash
+export DSH_INSTALL_ROOT=/path/to/dsh
+export DSH_PACKAGES=$DSH_INSTALL_ROOT/node_modules/@deepseek-ai
+bash tests/r6/run.sh .
+```
+
+`ws` 由上面的 DSH 安装提供，或单独安装。
 
 ---
 
@@ -260,7 +292,7 @@ unauthorized inbound userId=<id> channelId=<id> reason=unauthorized
 
 本仓库是**在 DSH 内以源码安装的插件**，不是独立 Node 应用。它需要：
 
-- **DSH 0.2.1-rc.2**：宿主提供声明为 `peerDependencies` 的六个 `@deepseek-ai/dsh-*` 运行时包。
+- **DSH 0.2.2-rc.5**：宿主提供声明为 `peerDependencies` 的六个 `@deepseek-ai/dsh-*` 运行时包。
 - **Node.js 24** 与 **pnpm**（已验证的工具链）。
 - 一个由插件自行安装的依赖：`@deepseek-ai/schemastery`（`~3.18.5`）。
 
@@ -309,13 +341,13 @@ unauthorized inbound userId=<id> channelId=<id> reason=unauthorized
 ### 安装排错
 
 - `ERR_MODULE_NOT_FOUND: @deepseek-ai/schemastery`：第 1 步未执行或失败。在 checkout 中运行 `pnpm install --prod --ignore-scripts`。
-- `Cannot find package '@deepseek-ai/dsh-*'`：DSH 宿主不是 0.2.1-rc.2，或没有提供声明的 peer 包。安装匹配的 DSH 版本。
+- `Cannot find package '@deepseek-ai/dsh-*'`：DSH 宿主不是 0.2.2-rc.5，或没有提供声明的 peer 包。安装匹配的 DSH 版本。
 - `--dump-config` 中没有插件行：它不在 `dsh.profile.bundles` 中；追加它。
 - 其它模块的 `failed to import`：运行干净安装冒烟测试并附上完整日志。
 
 ### 干净安装冒烟测试
 
-`feature-test/clean-install-smoke.sh` 会新建临时 `DSH_HOME`，按上面的命令安装 checkout、启动 DSH，并断言插件行已激活且 Web Approval 关闭。它需要 `dsh`、`pnpm` 和 registry 访问；不会读取生产配置或凭据。
+`tests/feature/clean-install-smoke.sh` 会新建临时 `DSH_HOME`，按上面的命令安装 checkout、启动 DSH，并断言插件行已激活且 Web Approval 关闭。它需要 `dsh`、`pnpm` 和 registry 访问；不会读取生产配置或凭据。
 
 已知限制：真实 Mattermost E2E 与 scheduler 套件需要隔离 Mattermost 实例；冒烟测试不会连接。
 
@@ -709,24 +741,24 @@ agent 调用 schedule_job
   "main": "index.js",
   "dependencies": { "@deepseek-ai/schemastery": "~3.18.5" },
   "peerDependencies": {
-    "@deepseek-ai/dsh-agent": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-llm": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-storage-domain": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-tools": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-credentials": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-scope": "0.2.1-rc.2"
+    "@deepseek-ai/dsh-agent": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-llm": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-storage-domain": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-tools": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-credentials": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-scope": "0.2.2-rc.5"
   },
   "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
 }
 ```
 
-仓库内没有 lint 或 build 脚本。`scheduler-test/` 存放一套独立的验收套件（自带 README），针对隔离的测试 harness 运行，不属于插件运行时。
+仓库内没有 lint 或 build 脚本。`tests/scheduler/` 存放一套独立的验收套件（自带 README），针对隔离的测试 harness 运行，不属于插件运行时。
 
 ### 部署检查脚本
 
 `deploy/preflight.sh` 与 `deploy/verify.sh` 是生产发布用的**只读**检查脚本。`preflight.sh` 检查配置、凭据引用、Bot 身份、待决审批（对白名单频道做完整分页扫描）、Git 基线与提交链、可选 bundle 以及服务状态；`verify.sh` 检查部署后的提交、工作区、配置哈希、服务稳定性、日志、身份与待决审批。两者都输出 `PASS`/`FAIL`/`UNKNOWN`，非 `PASS` 时以非零码退出；它们不会 merge、reset、重启服务或发送 Mattermost 消息——这些动作始终需要人工单独授权。
 
-`deploy/tests/run-tests.sh` 使用本地 mock Mattermost 与临时 Git 仓库运行隔离测试。路径与 profile 可通过 `AB_REPO`、`AB_CFG`、`AB_CRED`、`AB_LOG` 覆盖。
+`tests/deploy/run-tests.sh` 使用本地 mock Mattermost 与临时 Git 仓库运行隔离测试。路径与 profile 可通过 `AB_REPO`、`AB_CFG`、`AB_CRED`、`AB_LOG` 覆盖。
 
 ### 目录结构
 
@@ -742,8 +774,9 @@ navigator.js   会话导航：选择、渲染、切换守卫
 redact.js      展示期敏感值遮蔽与截断
 markdown.js    回复拆分
 cordis.patch.yml  bundle 补丁：loader 行及其默认配置
-scheduler-test/   持久任务验收套件（隔离 harness）
-feature-test/     审批 / 会话导航 / 多 Bot 验收套件
+docs/          设计与实现报告（索引：docs/README.md）
+tests/         验收套件：feature/、scheduler/、deploy/（索引：tests/README.md）
+deploy/        生产发布用的只读 preflight / verify 检查
 ```
 
 ### 贡献约定

@@ -351,7 +351,7 @@ a_args() {
   # Unit-level: the masking rules are the security property, so they are checked
   # directly rather than inferred from a card body.
   local out
-  out=$(cd "$(dirname "$0")/.." && node --input-type=module -e "
+  out=$(cd "$(dirname "$0")/../.." && node --input-type=module -e "
     import { maskSecrets, maskAndClip } from './redact.js'
     const a = maskSecrets('curl -H \"Authorization: Bearer abcdefghijklmnop\" --data password=hunter2 sk-abcdefghijklmnop')
     const b = maskAndClip('x'.repeat(900), 800)
@@ -619,7 +619,7 @@ m_bots() {
 m_legacy_unit() {
   hdr "M6  legacy mapping: read under the new namespace, never moved"
   local out
-  out=$(cd "$(dirname "$0")/.." && node --input-type=module -e "
+  out=$(cd "$(dirname "$0")/../.." && node --input-type=module -e "
     import { createSessionMap } from './mapping.js'
     import { writeFileSync, readFileSync, mkdtempSync } from 'node:fs'
     import { tmpdir } from 'node:os'

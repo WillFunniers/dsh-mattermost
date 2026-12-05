@@ -17,8 +17,9 @@ import { dirname } from 'node:path'
 import { shortId } from './logsafe.js'
 
 // `ws` ships inside the DSH installation; resolve it there so this plugin needs
-// no dependency install of its own.
-const require = createRequire('/opt/node-v24.20.0/lib/node_modules/@deepseek-ai/dsh/')
+// no dependency install of its own. Anchor on a host-provided peer package
+// rather than a hard-coded installation path, which differs per machine.
+const require = createRequire(import.meta.resolve('@deepseek-ai/dsh-storage-domain'))
 const WebSocket = require('ws')
 
 const PING_INTERVAL_MS = 30_000
@@ -74,6 +75,31 @@ export function createMattermostClient({ baseUrl, token, botId = 'bot0', logger,
     } catch (error) {
       logger.warn(`state save failed: ${error.message}`)
     }
+  }
+
+  /** postId -> create_at for posts whose handler failed (unresolved). */
+  const failedPosts = new Map()
+  /** Post ids whose handler is currently running (not yet committed to seen). */
+  const processing = new Set()
+
+  /**
+   * Advance the backfill watermark without skipping a post whose handler
+   * failed: a later success must not move `lastSeenAt` past it, or the retry
+   * would never be fetched again.
+   */
+  function advanceSeen(createdAt) {
+    if (!Number.isFinite(createdAt)) return
+    let limit = createdAt
+    for (const at of failedPosts.values()) limit = Math.min(limit, at - 1)
+    if (limit > lastSeenAt) { lastSeenAt = limit; saveState() }
+  }
+
+  function noteFailed(post) {
+    if (post && post.id && Number.isFinite(post.create_at)) failedPosts.set(post.id, post.create_at)
+  }
+
+  function noteHandled(post) {
+    if (post && post.id) failedPosts.delete(post.id)
   }
 
   /** Returns true when this post id is new (and records it). */
@@ -157,6 +183,10 @@ export function createMattermostClient({ baseUrl, token, botId = 'bot0', logger,
   /** Reads used to place an approval notification must answer quickly or not at all. */
   const PROBE_TIMEOUT_MS = 3_000
 
+  async function fetchUser(userId) {
+    try { return await api('GET', `/users/${userId}`, undefined, { timeoutMs: PROBE_TIMEOUT_MS }) } catch { return undefined }
+  }
+
   async function fetchChannel(channelId) {
     try { return await api('GET', `/channels/${channelId}`, undefined, { timeoutMs: PROBE_TIMEOUT_MS }) } catch { return undefined }
   }
@@ -191,11 +221,26 @@ export function createMattermostClient({ baseUrl, token, botId = 'bot0', logger,
             .filter((p) => p && p.create_at > lastSeenAt)
             .sort((a, b) => a.create_at - b.create_at)
           if (!posts.length) break
+          let failed = false
           for (const post of posts) {
-            const fresh = markSeen(post.id)
-            if (post.create_at > lastSeenAt) lastSeenAt = post.create_at
-            if (fresh) { added += 1; await onPost(post, channel, true) }
+            if (seen.has(post.id) || processing.has(post.id)) continue
+            processing.add(post.id)
+            let ok = false
+            try {
+              await onPost(post, channel, true)
+              ok = true
+            } catch (error) {
+              logger.error(`backfill post handler failed: ${error.stack || error.message}`)
+            } finally {
+              processing.delete(post.id)
+            }
+            if (!ok) { failed = true; noteFailed(post); break }
+            markSeen(post.id)
+            noteHandled(post)
+            added += 1
+            advanceSeen(post.create_at)
           }
+          if (failed) break
           const newest = posts[posts.length - 1].create_at
           if (newest <= since || posts.length < 200) break
           since = newest
@@ -263,19 +308,30 @@ export function createMattermostClient({ baseUrl, token, botId = 'bot0', logger,
         // frame is dropped rather than guessed at. (Normally `me` is known
         // before the socket exists; only the test-only fast resume races it.)
         if (!me) return
-        if (!markSeen(post.id)) return
-        if (Number.isFinite(post.create_at) && post.create_at > lastSeenAt) {
-          lastSeenAt = post.create_at
-          saveState()
-        }
+        // R6-B1 P0-4: commit to `seen` only after the handler accepted the
+        // message, so a thrown/failed handler is retried on the next backfill
+        // instead of being silently lost. `processing` prevents a duplicate
+        // frame from starting a second turn while the first is in flight.
+        if (seen.has(post.id) || processing.has(post.id)) return
+        processing.add(post.id)
         const channel = {
           id: post.channel_id,
           type: frame.data?.channel_type,
           name: frame.data?.channel_name,
           display_name: frame.data?.channel_display_name,
         }
-        Promise.resolve(handlers.onPost(post, channel, false)).catch((error) =>
-          logger.error(`post handler failed: ${error.stack || error.message}`))
+        Promise.resolve()
+          .then(() => handlers.onPost(post, channel, false))
+          .then(() => {
+            markSeen(post.id)
+            noteHandled(post)
+            if (Number.isFinite(post.create_at)) advanceSeen(post.create_at)
+          })
+          .catch((error) => {
+            noteFailed(post)
+            logger.error(`post handler failed: ${error.stack || error.message}`)
+          })
+          .finally(() => processing.delete(post.id))
         return
       }
 
@@ -414,7 +470,7 @@ export function createMattermostClient({ baseUrl, token, botId = 'bot0', logger,
 
   return {
     botId,
-    start, stop, suspend, resume, send, sendCard, updatePost, sendTyping, fetchChannel, fetchMembers,
+    start, stop, suspend, resume, send, sendCard, updatePost, sendTyping, fetchChannel, fetchMembers, fetchUser,
     api, state, markSeen, saveState, dropSocket,
     get me() { return me },
   }

@@ -9,14 +9,14 @@
 // No Mattermost, no tokens, no agent: the effect that would start the WebSocket
 // is intentionally never executed, so nothing connects and nothing is posted.
 //
-// Run: node --test feature-test/web-wiring.test.mjs
+// Run: node --test tests/feature/web-wiring.test.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { apply } from '../index.js'
+import { apply } from '../../index.js'
 
 const HOUR = 60 * 60 * 1_000
 
@@ -216,7 +216,7 @@ test('A-14f: startup performs no approval work — no audit file, no pending rec
     assert.deepEqual(booted.api.approvals.pending(), [])
     assert.equal(booted.api.approvals.stats().asked, 0)
     // The WebSocket/agent startup effect was registered but never executed.
-    assert.equal(booted.ctx.effectsRegistered(), 1)
+    assert.equal(booted.ctx.effectsRegistered(), 2)
   } finally {
     rmSync(booted.root, { recursive: true, force: true })
   }

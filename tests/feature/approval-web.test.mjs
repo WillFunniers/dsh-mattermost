@@ -10,11 +10,11 @@
 //   - the Web answerer keeps working and wins when it answers first;
 //   - a Mattermost-origin request behaves exactly as it did before A2.
 //
-// Run: node --test feature-test/approval-web.test.mjs
+// Run: node --test tests/feature/approval-web.test.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { createApprovalBridge, renderApprovalCard, renderApprovalNotice } from '../approvals.js'
+import { createApprovalBridge, renderApprovalCard, renderApprovalNotice } from '../../approvals.js'
 
 const BOT = 'bot0'
 const APPROVER = 'u1'

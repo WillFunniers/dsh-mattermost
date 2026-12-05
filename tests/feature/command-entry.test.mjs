@@ -6,7 +6,7 @@
 // exercise the admission decision directly — the same functions `handlePost`
 // calls, in the same order.
 //
-// Run: node --test feature-test/command-entry.test.mjs
+// Run: node --test tests/feature/command-entry.test.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
@@ -16,7 +16,7 @@ import {
   stripMention,
   decideTrigger,
   admitInbound,
-} from '../index.js'
+} from '../../commands.js'
 
 const BOT = 'dsh'
 const cmd = (text) => parseCommand(text, BOT)
@@ -41,10 +41,12 @@ function channelAdmit(text, overrides = {}) {
 
 // ---------------------------------------------------------------- parsing ---
 
-test('known commands are exactly the ten documented ones', () => {
+test('known commands are exactly the documented ones', () => {
+  // Updated in DSH-MATTERMOST-018: `dsh-help` is a real command now, and the
+  // list is derived from help.js instead of being maintained by hand here.
   assert.deepEqual(
     [...KNOWN_COMMANDS].sort(),
-    ['approvals', 'approve', 'new', 'reject', 'session', 'sessions', 'steer', 'stop', 'switch', 'task'],
+    ['approvals', 'approve', 'dsh-help', 'dsh-task', 'new', 'reject', 'session', 'sessions', 'steer', 'stop', 'switch', 'task'],
   )
 })
 

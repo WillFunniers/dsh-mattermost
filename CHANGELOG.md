@@ -2,6 +2,89 @@
 
 All notable changes to this project are documented here.
 
+## [0.3.1] - 2026-12-05
+
+### Fixed
+
+- **Workspace cwd alignment**: the Mattermost agent's host working directory is
+  set to the plugin workspace on create, resume, adoption and the creation
+  fallback; the policy guard reads that live projection on every call. Legitimate
+  relative reads inside the workspace work again.
+- **Root identity fail-closed (F1)**: a missing, untrusted or non-directory
+  workspace root denies filesystem tools (`WORKSPACE_ROOT_UNAVAILABLE`); policy
+  installation fails closed; re-pinning is refused when the root path is swapped.
+- **Policy install result (F2)**: `secureAgent` refuses to drive an agent unless
+  `installAgentPolicy` reports `secured:true`, including with
+  `requireAgentPolicy:false`.
+- **Deny visibility**: structured `policy deny` log lines (tool, reason, session
+  prefix, policy version) with no paths or content.
+- **Help**: default `/dsh-help` compacted to ~1.5k chars; full details move to
+  `/dsh-help <command>`.
+
+### Changed
+
+- `tests/r6/regression.sh` runs the full 10-suite set; failures exit non-zero.
+- Version stays `0.3.1`; `web_fetch`/`web_search` remain default-off and the tool
+  allowlist is unchanged.
+
+## [0.3.0] - 2026-11-30
+
+Security hardening for Mattermost-originated agent execution. This release is a
+plugin-level capability boundary, not an OS sandbox; see the README "Security
+model" section.
+
+### Added
+
+- **Default-deny tool allowlist** for Mattermost agents (`agentAllowTools`).
+  Unknown tools, including tools added by a future DSH release, are refused.
+  The guard also blocks known host-execution tools (`bash`, `pwsh`, `write`,
+  `edit`, `plugin_manager`, `subagent*`, `workflow`, DSH's host `schedule_create/edit/list/view`, MCP
+  resource tools, terminal tools, `apply_patch`, …).
+- **Workspace path boundary** for `read`, `read_image`, `glob`, `grep` and
+  `present`: `~`/`~user` expressions, `..` segments, symlink escapes, a swapped
+  workspace root and session-cwd/workspace mismatch are refused.
+- **Network tools off by default.** `web_fetch`/`web_search` require an explicit
+  `agentNetworkEnabled: true` opt-in.
+- **Single-consumer guard** per `(stateDir, bot)` so two DSH processes cannot
+  consume the same Mattermost bot; contention is fail-closed.
+- **Action-server error handling**: a port conflict disables the local action
+  endpoint instead of terminating the DSH host.
+- **Durable inbound receipts** and write-ahead `dispatched` state: duplicates are
+  suppressed, failed handlers are retried, and crash leftovers are marked
+  `unknown` instead of being replayed blindly.
+- **Adopted-agent hardening**: agents created by another entry (e.g. the Web UI)
+  are secured before this plugin drives them; failure to install policy is
+  fail-closed.
+- **Initiator-bound approvals**: only the turn initiator (or an explicitly
+  configured approver list) can settle a request.
+
+### Changed
+
+- The agent workspace defaults to `<stateDir>/workspace` instead of
+  `process.cwd()`.
+- `resume`/`adopted` agents are re-checked against the current policy; a changed
+  policy installs a tightening guard.
+
+### Known limitations (not fixed in 0.3.0)
+
+- TOCTOU between the path guard and the host's file open.
+- A hardlink already present inside the workspace can point at a sensitive inode.
+- No network egress filtering after `agentNetworkEnabled`: no domain/IP/private
+  network/redirect control. This needs host or OS capability.
+- Adoption window: another entry can drive the same live agent before the first
+  Mattermost message installs the policy.
+- The single-consumer lock is acquired once; a leaked lock or overlapping
+  restart can temporarily disable Mattermost and needs a process restart.
+- Unknown/failed inbound receipts have no operator-facing notification surface.
+- Plugin policies cannot loosen an already-hardened live agent (guards are
+  additive).
+
+### Not part of this release
+
+- Gateway + constrained execution service (future architecture).
+- OS-level isolation (separate UID, filesystem/network namespaces).
+- Multi-instance coordination beyond the single-consumer lock.
+
 ## [0.2.0] - 2026-11-05
 
 ### Added
@@ -23,7 +106,7 @@ All notable changes to this project are documented here.
   a one-way legacy-key migration.
 - **Deployment checks**: `deploy/preflight.sh`, `deploy/verify.sh` and an
   isolated mock-Mattermost test suite.
-- **Acceptance tests** under `feature-test/` (stub-based suites plus an isolated
+- **Acceptance tests** under `tests/feature/` (stub-based suites plus an isolated
   live-instance driver).
 
 ### Security
@@ -41,7 +124,7 @@ All notable changes to this project are documented here.
   are declared as host-provided peers. `pnpm-workspace.yaml` disables pnpm's
   automatic peer installation so the checkout does not create a second copy of
   the DSH runtime.
-- Added `feature-test/clean-install-smoke.sh`, which creates a temporary
+- Added `tests/feature/clean-install-smoke.sh`, which creates a temporary
   `DSH_HOME`, installs the checkout, boots DSH, and asserts the plugin activates
   with Web Approval off.
 
@@ -54,7 +137,7 @@ All notable changes to this project are documented here.
 
 ### Limitations
 
-- The live Mattermost end-to-end suite (`feature-test/run.sh`) and the scheduler
+- The live Mattermost end-to-end suite (`tests/feature/run.sh`) and the scheduler
   suite require an isolated Mattermost instance and harness; they are not part
   of the default automated run.
 - The clean-install smoke test covers the default Web profile without a

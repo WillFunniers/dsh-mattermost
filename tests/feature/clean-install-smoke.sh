@@ -10,12 +10,12 @@
 # configuration. It only needs: dsh, pnpm, node, and registry access for the
 # one plugin-owned dependency.
 #
-#   bash feature-test/clean-install-smoke.sh
-#   KEEP=1 bash feature-test/clean-install-smoke.sh   # keep the temp home
+#   bash tests/feature/clean-install-smoke.sh
+#   KEEP=1 bash tests/feature/clean-install-smoke.sh   # keep the temp home
 #
 set -euo pipefail
 
-REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DSH_BIN="${DSH_BIN:-dsh}"
 PNPM_BIN="${PNPM_BIN:-pnpm}"
 NODE_BIN="${NODE_BIN:-node}"

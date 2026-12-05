@@ -19,6 +19,68 @@ Mattermost  ──WebSocket──▶  dsh-mattermost  ──▶  DSH Web process
 
 ---
 
+## Security model (0.3.1)
+
+0.3.0 added an explicit, plugin-level capability boundary around Mattermost agents; 0.3.1 aligns the agent working directory with the workspace, hardens root-identity checks, and compacts `/dsh-help`. Read this section before deploying.
+
+1. **Positioning and runtime.** `dsh-mattermost` is a DSH plugin that loads inside the DSH Web process; Mattermost is an entry point, not a separate execution service.
+2. **DSH version.** Requires DSH `>=0.2.2-rc.5 <0.3.0` (see `engines`). The tool policy relies on the `tools.guard` API available in that range. The policy also applies to turns driven from the shared DSH Web GUI on the same agent, not only to Mattermost-originated turns.
+3. **Install and configure.** Install the package into a DSH profile (`dsh plugin --profile web add <path>`), then configure `baseUrl`, `tokenRef` (or `token`), `channels`, `allowedUsers` and the security knobs described below.
+4. **Bot setup.** Create a Mattermost bot account, put its token in a file/secret store referenced by `tokenRef`, and keep the bot out of channels it does not need.
+5. **User and channel authorization.** `allowedUsers` is a default-deny admission list; `channels` is an optional allowlist (empty means every channel the bot is in). This gates **who may start a turn**, not what the turn can do.
+6. **Tool allowlist.** `agentAllowTools` is a default-deny allowlist. Tools not listed are refused, including tools added by a future DSH version. Code-execution tools (`bash`, `pwsh`, `write`, `edit`, `plugin_manager`, `subagent*`, `workflow`, DSH's host scheduling tools `schedule_create/edit/list/view`, MCP resource tools, …) are not allowed. This plugin's own `schedule_job`/`list_jobs`/`cancel_job` remain allowed. Adjust only with an explicit review.
+7. **Network tools are off by default.** `web_fetch`/`web_search` are not in the default allowlist. Enable with `agentNetworkEnabled: true` (and optionally `agentNetworkTools`). The plugin cannot enforce an egress allowlist, block private IPs or redirects: that requires a host/OS network policy.
+8. **File path boundary.** `read`, `read_image`, `glob`, `grep` and `present` only accept paths inside the plugin workspace (`<stateDir>/workspace` by default). `~`/`~user`, `..` segments, symlink escapes and a swapped workspace root are refused. A missing or untrusted workspace root fails closed (`WORKSPACE_ROOT_UNAVAILABLE`); re-pinning is refused when the root path is swapped (including a symlink or trailing-separator form). Relative paths are refused when the session cwd does not equal that workspace; the plugin aligns the host `workingDirectory` projection to the workspace on create, resume and adoption.
+9. **Approvals.** DSH approval requests are posted as a Mattermost card and settled by the initiator (or by an explicitly configured approver list). The plugin keeps the existing bot, channel, request-id, card, expiry and one-shot constraints, and refuses decisions when the initiator cannot be established.
+10. **Multiple bots share one process.** Bots have independent tokens, WebSocket connections, state files and authorization sets, but they share the DSH process, host services and host permissions.
+11. **Plugin policy is not OS isolation.** These checks reduce what the agent can ask the host to do; they do not isolate the process, user, filesystem or network. A compromise of the host or a same-UID process is outside this boundary.
+12. **Known residual risks.** TOCTOU between guard and the host file open, hardlinks that already point at sensitive inodes, no egress filtering after network opt-in, an adoption window where another entry (e.g. the Web UI) can drive the same live agent before this plugin installs its policy, a one-shot consumer lock that needs a process restart after a leak, no operator surface for `unknown`/`failed` receipts, and additive guards (a loosened policy does not remove an older guard). Treat the release as **CONDITIONAL**, not as a production security certification. `/dsh-help` is deliberately compact; use `/dsh-help <command>` for full arguments and examples.
+
+### Security configuration keys
+
+| Key | Default | Effect |
+| --- | --- | --- |
+| `agentPolicyEnabled` | `true` | Master switch for the per-agent policy. Disabling it is a debugging escape hatch, not a supported production mode. |
+| `agentAllowTools` | built-in list (read, read_image, glob, grep, present, skill, ask_user_question, todo_write, goal tools, job_list/job_output, list_agents/send_message/wait_agent, schedule_job/list_jobs/cancel_job; web tools off) | Default-deny allowlist for Mattermost agents. |
+| `agentAllowExtra` | `[]` | Extra allowed tool names (reviewed explicitly). |
+| `agentDenyExtra` | `[]` | Additional explicit denials (defence in depth); the allowlist is authoritative. |
+| `agentSandboxMode` | `read-only` | Sandbox mode appended to the agent session. |
+| `agentApprovalPolicy` | `ask` | Approval policy appended to the agent session. |
+| `requireAgentPolicy` | `true` | Refuse to create/adopt an agent if the policy cannot be installed. |
+| `agentNetworkEnabled` | `false` | Opt-in for `web_fetch`/`web_search`; no egress filtering is provided. |
+| `agentNetworkTools` | `['web_fetch','web_search']` | Tools enabled by `agentNetworkEnabled`. |
+| `singleConsumer` | `true` | One consumer per `(stateDir, bot)`; contention is fail-closed. |
+| `consumerStaleMs` | `120000` | Age before a dead owner's lock can be reclaimed. |
+| `inboundInbox` | `true` | Durable inbound receipts (duplicate suppression, retry, `unknown` on crash). |
+| `allowCrossUserApproval` | `false` | Allow a configured approver list to settle another user's request. |
+| `cwd` | `<stateDir>/workspace` | Agent workspace and the root of the file boundary. |
+| `agentDenyTools` / `agentDenyPrefixes` | `[]` / `[]` | Backward-compatible explicit denials; MCP tools are denied because they are not on the allowlist. |
+
+Scheduler/job keys (unchanged from 0.2.0): `schedulerEnabled`, `schedulerTickMs`, `jobLeaseMs`, `jobMaxAttempts`, `maxDispatchPerTick`, `jobBusyRetryMs`, `jobMaxPerSession`, `jobMaxHorizonMs`; see `scheduler.js` for semantics.
+
+Environment mapping lives in `cordis.patch.yml` (`MATTERMOST_*` names); the YAML file is authoritative when both are set.
+
+### Optional Task Service commands
+
+`/dsh-task` (list/create/show/approve/run) talks to an **optional external Task Service**; it is not required for Mattermost chat. The commands report the service as unavailable unless the following environment variables are present. A loopback action endpoint for card callbacks (`127.0.0.1:8741` by default, or `DSH_TASK_ACTION_PORT`) is bound by `apply()` even without those variables; it is protected by the per-process action secret and is disabled only when the port is unavailable:
+
+`DSH_TASK_URL`, `DSH_TASK_TOKENS`, `DSH_TASK_HUMANS`, `DSH_TASK_ACTION_SECRET`, `DSH_TASK_ACTION_PORT` (default `8741`, loopback only), `DSH_EXEC_URL`, `DSH_RECOVERY_URL`. 
+
+### Running the public tests
+
+The `tests/r6/` suite needs a DSH installation for the real path-resolution comparison:
+
+```bash
+export DSH_INSTALL_ROOT=/path/to/dsh            # directory containing package.json
+export DSH_PACKAGES=$DSH_INSTALL_ROOT/node_modules/@deepseek-ai
+bash tests/r6/run.sh .
+bash tests/r6/regression.sh
+```
+
+`ws` is used by the fake Mattermost server; it is provided by the DSH install above or can be installed separately. `node tests/scheduler/logsafe.test.mjs` and `bash tests/deploy/run-tests.sh` run without DSH (deploy needs PyYAML).
+
+---
+
 ## Features
 
 - **Mattermost WebSocket inbound** — no polling; the plugin holds its own connection.
@@ -32,7 +94,8 @@ Mattermost  ──WebSocket──▶  dsh-mattermost  ──▶  DSH Web process
 - **Reconnect recovery** — WebSocket reconnect plus REST backfill and deduplication.
 - **Delivery resilience** — transient send failures are retried; an unusable thread root falls back to a channel post.
 - **Idle agent eviction** — the runtime agent is released after a period of inactivity while the durable session is kept.
-- **Default-deny authorization** — user and channel allowlists.
+- **Default-deny authorization** — user and channel allowlists (admission only).
+- **Tool allowlist and path boundary** — Mattermost agents are restricted to an explicit tool set and to the workspace directory; network tools are opt-in.
 - **Bot-loop protection** — a per-channel budget limits bot-to-bot exchanges.
 - **Approval Bridge** — DSH's native one-shot approval requests are posted as a Mattermost card and settled by a reaction or a reply command, through the native `approval/request` waterfall. Fail-closed: no card, no decision, no grant.
 - **Session Navigator** — `/sessions`, `/session` and `/switch` list and re-point the current conversation's own sessions; other threads, users and bots are never touched.
@@ -260,7 +323,7 @@ Never commit Mattermost credentials to the repository. Provide the token through
 
 This is a **source-installed DSH plugin**, not a standalone Node application. It requires:
 
-- **DSH 0.2.1-rc.2** — the host supplies the `@deepseek-ai/dsh-*` runtime packages declared as `peerDependencies`.
+- **DSH 0.2.2-rc.5** — the host supplies the `@deepseek-ai/dsh-*` runtime packages declared as `peerDependencies`.
 - **Node.js 24** and **pnpm** (the validated toolchain).
 - One plugin-owned dependency, `@deepseek-ai/schemastery` (`~3.18.5`), installed by the steps below.
 
@@ -309,13 +372,13 @@ The plugin does not install the six DSH runtime peer packages itself. DSH resolv
 ### Troubleshooting installation
 
 - `ERR_MODULE_NOT_FOUND: @deepseek-ai/schemastery`: step 1 was skipped or failed. Run `pnpm install --prod --ignore-scripts` in the checkout.
-- `Cannot find package '@deepseek-ai/dsh-*'`: the DSH host is not 0.2.1-rc.2, or it does not supply the declared peers. Install the matching DSH release.
+- `Cannot find package '@deepseek-ai/dsh-*'`: the DSH host is not 0.2.2-rc.5, or it does not supply the declared peers. Install the matching DSH release.
 - The plugin row is absent from `--dump-config`: it is not in `dsh.profile.bundles`; add it.
 - `failed to import` with another module: run the clean-install smoke test and include the full log.
 
 ### Clean-install smoke test
 
-`feature-test/clean-install-smoke.sh` creates a temporary `DSH_HOME`, installs the checkout with the commands above, boots DSH, and asserts the plugin row activates with Web Approval off. It needs `dsh`, `pnpm`, and registry access; it never reads production config or credentials.
+`tests/feature/clean-install-smoke.sh` creates a temporary `DSH_HOME`, installs the checkout with the commands above, boots DSH, and asserts the plugin row activates with Web Approval off. It needs `dsh`, `pnpm`, and registry access; it never reads production config or credentials.
 
 Known limits: the live Mattermost E2E and scheduler suites need an isolated Mattermost instance; the smoke test deliberately does not connect to one.
 
@@ -808,24 +871,24 @@ The plugin is plain ESM JavaScript. There is no build step or bundler. It has on
   "main": "index.js",
   "dependencies": { "@deepseek-ai/schemastery": "~3.18.5" },
   "peerDependencies": {
-    "@deepseek-ai/dsh-agent": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-llm": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-storage-domain": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-tools": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-credentials": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-scope": "0.2.1-rc.2"
+    "@deepseek-ai/dsh-agent": ">=0.2.1-rc.2 <0.3.0",
+    "@deepseek-ai/dsh-llm": ">=0.2.1-rc.2 <0.3.0",
+    "@deepseek-ai/dsh-storage-domain": ">=0.2.1-rc.2 <0.3.0",
+    "@deepseek-ai/dsh-tools": ">=0.2.1-rc.2 <0.3.0",
+    "@deepseek-ai/dsh-credentials": ">=0.2.1-rc.2 <0.3.0",
+    "@deepseek-ai/dsh-scope": ">=0.2.1-rc.2 <0.3.0"
   },
   "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
 }
 ```
 
-There is no lint or build script in this repository. `scheduler-test/` holds a separate acceptance suite (with its own README) that runs against an isolated harness; it is not part of the plugin runtime.
+There is no lint or build script in this repository. `tests/scheduler/` holds a separate acceptance suite (with its own README) that runs against an isolated harness; it is not part of the plugin runtime.
 
 ### Deployment checks
 
 `deploy/preflight.sh` and `deploy/verify.sh` are **read-only** checks for a production rollout. `preflight.sh` inspects configuration, the credential reference, the bot identity, pending approvals (full pagination across the whitelisted channels), the Git baseline and commit chain, an optional bundle and the service state. `verify.sh` checks the deployed commit, worktree, config hash, service stability, logs, identity and pending approvals. Both print `PASS`/`FAIL`/`UNKNOWN` and exit non-zero when anything is not `PASS`; they never merge, reset, restart or send Mattermost messages — those actions stay manual and explicitly authorized.
 
-`deploy/tests/run-tests.sh` runs the isolated suite against a mock Mattermost and a scratch Git repository. Paths and profiles can be overridden with `AB_REPO`, `AB_CFG`, `AB_CRED` and `AB_LOG`.
+`tests/deploy/run-tests.sh` runs the isolated suite against a mock Mattermost and a scratch Git repository. Paths and profiles can be overridden with `AB_REPO`, `AB_CFG`, `AB_CRED` and `AB_LOG`.
 
 ### Layout
 
@@ -841,8 +904,12 @@ navigator.js    session navigator: selection, rendering, switch guards
 redact.js       display-time credential masking and truncation
 markdown.js     reply splitting
 cordis.patch.yml  bundle patch: the loader row and its default config
-scheduler-test/   acceptance suite for durable jobs (isolated harness)
-feature-test/     acceptance suite for approvals / navigator / multi-bot
+docs/           design + implementation reports (index: docs/README.md)
+tests/          acceptance suites: feature/, scheduler/, deploy/, r6/, identity/ (index: tests/README.md)
+agent-policy.js consumer-lock.js inbox.js web-route.js commands.js help.js task-client.js
+jobs.js scheduler.js tools.js faults.js logsafe.js
+                runtime helpers imported by index.js (see "Layout" above)
+deploy/         read-only preflight / verify checks for a production rollout
 ```
 
 ### Contributing

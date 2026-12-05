@@ -1,7 +1,7 @@
 # Feature acceptance suite — Approval Bridge, Session Navigator, Multi-Bot
 
 `run.sh` asserts the behaviour introduced by the approval/navigator/multi-bot work.
-It is **separate from `scheduler-test/`** on purpose: that suite covers durable jobs and must
+It is **separate from `tests/scheduler/`** on purpose: that suite covers durable jobs and must
 keep doing so unchanged, while these assertions drive a real Mattermost channel, real reactions
 and the native approval seam.
 
@@ -85,8 +85,8 @@ and asserts the plugin row activates with Web Approval off. Both supported
 install paths are exercised: `dsh plugin add` and the manual symlink + bundles.
 
 ```
-bash feature-test/clean-install-smoke.sh
-KEEP=1 bash feature-test/clean-install-smoke.sh   # keep the temp home on failure
+bash tests/feature/clean-install-smoke.sh
+KEEP=1 bash tests/feature/clean-install-smoke.sh   # keep the temp home on failure
 ```
 
 It needs `dsh`, `pnpm`, `node`, and registry access for `@deepseek-ai/schemastery`.
@@ -99,11 +99,11 @@ network:
 
 ```
 node --unhandled-rejections=strict --test \
-  feature-test/command-entry.test.mjs \
-  feature-test/web-route.test.mjs \
-  feature-test/web-wiring.test.mjs \
-  feature-test/approval-web.test.mjs \
-  feature-test/a3-race.test.mjs
+  tests/feature/command-entry.test.mjs \
+  tests/feature/web-route.test.mjs \
+  tests/feature/web-wiring.test.mjs \
+  tests/feature/approval-web.test.mjs \
+  tests/feature/a3-race.test.mjs
 ```
 
 | File | Covers |
@@ -117,7 +117,7 @@ node --unhandled-rejections=strict --test \
 ## Isolated end-to-end (fake Mattermost)
 
 ```
-DSH_HOME_TEST=~/.dsh-mmt-dev bash feature-test/web-approval-e2e.sh
+DSH_HOME_TEST=~/.dsh-mmt-dev bash tests/feature/web-approval-e2e.sh
 ```
 
 Refuses any home that is not `…/.dsh-mmt-*`; starts the fake server on 3099, the instance on

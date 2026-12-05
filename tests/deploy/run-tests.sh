@@ -7,7 +7,7 @@
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-DEPLOY="$(cd "$HERE/.." && pwd)"
+DEPLOY="$(cd "$HERE/../.." && pwd)/deploy"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"; [ -n "${MOCK_PID:-}" ] && kill "$MOCK_PID" 2>/dev/null' EXIT
 

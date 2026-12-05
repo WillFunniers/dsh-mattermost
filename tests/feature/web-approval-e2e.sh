@@ -14,12 +14,12 @@
 # Every case also asserts the audit line's business fields
 # (outcome / settledBy / card), which is what A3 separates.
 #
-#   bash feature-test/web-approval-e2e.sh
+#   bash tests/feature/web-approval-e2e.sh
 #
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-DEV="$(cd "$HERE/.." && pwd)"
+DEV="$(cd "$HERE/../.." && pwd)"
 HOME_DIR="${DSH_HOME_TEST:?set DSH_HOME_TEST to an isolated DSH home (…/.dsh-mmt-*)}"
 STATE="$HOME_DIR/mattermost"
 APP_PORT="${APP_PORT:-3092}"
