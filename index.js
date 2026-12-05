@@ -40,6 +40,9 @@ import { createOutbound } from './outbound.js'
 import { createSessionMap, deriveKey, taskKey, sessionIdFor } from './mapping.js'
 import { resolveBots } from './bots.js'
 import { createApprovalBridge } from './approvals.js'
+import { createConsumerLock } from './consumer-lock.js'
+import { createInbox } from './inbox.js'
+import { DEFAULT_ALLOW_TOOLS } from './agent-policy.js'
 import {
   normalizeWebApproval, validateWebApproval, describeWebApproval, resolveWebRoute, countWebPrincipals,
 } from './web-route.js'
@@ -107,6 +110,36 @@ export const Config = Schema.object({
   backfill: Schema.boolean().default(true),
   maxReplyChars: Schema.number().step(1).min(500).default(12_000),
   debug: Schema.boolean().default(false),
+
+  /**
+   * R6-B1 P0-5: plugin-level capability boundary for Mattermost agents.
+   * This is NOT an OS sandbox. `toolDeny`/`toolDenyPrefixes` are enforced by a
+   * per-agent tools.guard; `restrict` is applied as defence in depth.
+   */
+  agentPolicyEnabled: Schema.boolean().default(true),
+  /** R6-B2a: default-deny allowlist. Unknown tools are refused. */
+  agentAllowTools: Schema.array(Schema.string()).default([...DEFAULT_ALLOW_TOOLS]),
+  agentAllowExtra: Schema.array(Schema.string()).default([]),
+  /** Network tools are opt-in: the plugin cannot enforce egress policy. */
+  agentNetworkEnabled: Schema.boolean().default(false),
+  agentNetworkTools: Schema.array(Schema.string()).default(['web_fetch', 'web_search']),
+  agentDenyExtra: Schema.array(Schema.string()).default([]),
+  /** Legacy deny knobs kept for compatibility; the allowlist is authoritative. */
+  agentDenyTools: Schema.array(Schema.string()).default([]),
+  agentDenyPrefixes: Schema.array(Schema.string()).default([]),
+  agentSandboxMode: Schema.string().default('read-only'),
+  agentApprovalPolicy: Schema.string().default('ask'),
+  requireAgentPolicy: Schema.boolean().default(true),
+
+  /** R6-B1 P0-2: one consumer per (stateDir, bot). Fail closed on contention. */
+  singleConsumer: Schema.boolean().default(true),
+  consumerStaleMs: Schema.number().step(1_000).min(10_000).default(120_000),
+
+  /** R6-B1 P0-4: minimal durable inbound inbox (crash visibility, no blind replay). */
+  inboundInbox: Schema.boolean().default(true),
+
+  /** R6-B1 P0-3: only the initiator may approve. Cross-user needs explicit opt-in. */
+  allowCrossUserApproval: Schema.boolean().default(false),
 
   /**
    * Approval Bridge.
@@ -191,99 +224,20 @@ function defaultStateDir() {
 
 // ---- command entry ---------------------------------------------------------
 //
-// A command is recognised from what the user actually typed. Two forms must
-// work: `/session` and `@dsh /session`. The mention is therefore stripped
-// BEFORE the command is parsed, using the SAME pattern that `isMention` uses
-// (`@<this bot's username>\b`), so another bot's mention is never stripped and
-// never mistaken for this bot addressing the message.
-//
-// The functions below are pure and exported on purpose: the trigger decision is
-// the part that broke in production (a command typed without a mention was
-// silently dropped by the mention gate), and it deserves tests that do not need
-// a running Mattermost.
-export const KNOWN_COMMANDS = Object.freeze([
-  'task', 'new', 'stop', 'steer',
-  'session', 'sessions', 'switch',
-  'approve', 'reject', 'approvals',
-])
+// Parsing and admission live in `commands.js`; command metadata and the help
+// text live in `help.js`, which is the single source of truth for command
+// names. Both modules are dependency-free on purpose, so an offline checkout
+// can test the admission order without a DSH installation.
+export {
+  KNOWN_COMMANDS, mentionPattern, stripMention, parseCommand, decideTrigger, admitInbound,
+} from './commands.js'
+export { COMMAND_SPECS, COMMAND_NAMES, renderHelp, unknownCommandText } from './help.js'
 
-/** The mention pattern for one bot username, or null when it is unknown. */
-export function mentionPattern(username) {
-  if (!username) return null
-  const escaped = String(username).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  return new RegExp(`@${escaped}\\b`, 'ig')
-}
-
-/** `@dsh /session` -> `/session`; a message without the mention is returned trimmed. */
-export function stripMention(text, username) {
-  const raw = String(text == null ? '' : text)
-  const pattern = mentionPattern(username)
-  return (pattern ? raw.replace(pattern, '') : raw).trim()
-}
-
-/**
- * Split a message into its command, if any.
- *
- * `known` distinguishes a real command from a `/`-prefixed chat message: only a
- * KNOWN command may bypass `requireMention`, so `/whatever` keeps obeying it.
- */
-export function parseCommand(text, username) {
-  const stripped = stripMention(text, username)
-  const match = /^\/([A-Za-z0-9_-]+)\s*/.exec(stripped)
-  if (!match) return { stripped, command: null, rest: stripped, known: false }
-  const command = match[1].toLowerCase()
-  return {
-    stripped,
-    command,
-    rest: stripped.slice(match[0].length).trim(),
-    known: KNOWN_COMMANDS.includes(command),
-  }
-}
-
-/**
- * Decide whether one inbound post may proceed.
- *
- * Rules, in the order the production defect got wrong:
- *   - a DM always passes (unchanged);
- *   - a `freeResponseChannels` entry always passes (unchanged);
- *   - a mention always passes (unchanged);
- *   - a KNOWN command passes WITHOUT a mention, because `/session` is an
- *     explicit instruction, not ambient chatter — but only when the channel is
- *     served by exactly one bot, so two bots can never both answer one command;
- *   - everything else still obeys `requireMention`.
- */
-export function decideTrigger({ isDirect, free, mentioned, requireMention, command, ambiguousChannel }) {
-  // `bareCommand` means the bypass actually stood in for a mention — not merely
-  // that it was available.
-  const bareCommand = Boolean(command && command.known)
-    && !isDirect && !free && !ambiguousChannel && !mentioned
-  const triggered = Boolean(isDirect || free || mentioned || bareCommand)
-  const mentionBlocked = Boolean(
-    !isDirect && !free && requireMention !== false && !mentioned && !bareCommand,
-  )
-  return { triggered, mentionBlocked, bareCommand, allowed: triggered && !mentionBlocked }
-}
-
-/**
- * The whole inbound admission decision, in one order.
- *
- * The order is the contract: identity and authorization come FIRST, so a bare
- * command can never enter before them — `/session` bypasses the mention
- * requirement, never the user or channel checks.
- */
-export function admitInbound({
-  isSystem, isOwn, channelAllowed, authorized,
-  isDirect, free, mentioned, requireMention, command, ambiguousChannel,
-}) {
-  if (isSystem) return { allowed: false, reason: 'system' }
-  if (isOwn) return { allowed: false, reason: 'own' }
-  if (!channelAllowed) return { allowed: false, reason: 'channel' }
-  if (!authorized) return { allowed: false, reason: 'unauthorized' }
-  const gate = decideTrigger({ isDirect, free, mentioned, requireMention, command, ambiguousChannel })
-  if (!gate.triggered) return { allowed: false, reason: 'trigger', gate }
-  if (gate.mentionBlocked) return { allowed: false, reason: 'mention', gate }
-  return { allowed: true, reason: 'ok', gate }
-}
+import { parseCommand, admitInbound } from './commands.js'
+import { handleTaskCommand, actorTokenFor } from './task-client.js'
+import { createServer } from 'node:http'
+import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { renderHelp, unknownCommandText } from './help.js'
 
 export function apply(ctx, config) {
   const dshHome = process.env.DSH_HOME || join(homedir(), '.dsh')
@@ -315,7 +269,12 @@ export function apply(ctx, config) {
     error: (m) => write('ERROR', m),
   }
 
-  const cwd = config.cwd || process.cwd()
+  // R6-B1 P0-5: never default the agent workspace to the host's home. The
+  // plugin's own state directory is the smallest directory it already owns.
+  const cwd = config.cwd || join(stateDir, 'workspace')
+  try { mkdirSync(cwd, { recursive: true, mode: 0o700 }) } catch (error) {
+    throw new Error(`mattermost cwd cannot be created: ${error.message}`)
+  }
 
   // Resolve the bot set exactly once, at load. A malformed id or a duplicate is
   // a composition error: it throws here (the fiber reports FAILED) instead of
@@ -407,6 +366,26 @@ export function apply(ctx, config) {
   // sessionId -> where to deliver its output. Rebuilt from the durable map on
   // startup so a resumed session still knows its Mattermost home.
   const targets = new Map()
+  // R6-B1 P0-3: the user who initiated the CURRENT turn for a session. The
+  // last speaker is not the initiator (a shared channel can interleave users).
+  const initiators = new Map()
+  // R6-B1 P0-2: per-bot consumer locks held by this instance.
+  const consumerLocks = new Map()
+  // R6-B1 P0-4: durable inbound inbox (created by the serve effect).
+  let inbox = null
+  let handledSincePrune = 0
+  // Set by the serve disposer; the async startup checks it after every await so
+  // a stop during startup cannot leave a lock or a socket behind.
+  let serveDisposed = false
+
+  function markInitiator(sessionId, userId, postId) {
+    if (!sessionId || !userId) return
+    initiators.set(String(sessionId), { userId: String(userId), postId: postId ? String(postId) : undefined, at: Date.now() })
+    if (initiators.size > 500) {
+      const oldest = initiators.keys().next().value
+      if (oldest !== undefined) initiators.delete(oldest)
+    }
+  }
   function rememberTarget(botId, chatKey, entry) {
     if (entry && entry.channelId) {
       targets.set(entry.sessionId, {
@@ -647,6 +626,10 @@ export function apply(ctx, config) {
        * A session that is not in `targets` is not ours, and `next()` lets the
        * Web answerer handle it exactly as it did before this feature existed.
        */
+      initiatorFor: (sessionId) => {
+        const hit = initiators.get(String(sessionId))
+        return hit ? hit.userId : undefined
+      },
       lookupTarget: (sessionId) => {
         const target = targets.get(sessionId)
         if (!target) return undefined
@@ -780,7 +763,50 @@ export function apply(ctx, config) {
     }
   }
 
-  async function handlePost(post, channel, botId = primaryBot.id) {
+  /**
+   * R6-B1 P0-4: inbound admission with a durable receipt.
+   *
+   * A duplicate frame is dropped while the first is in flight, and a message
+   * whose handler threw is left as `failed` so it can be retried instead of
+   * being committed to `seen` forever. A crash before the handler returns is
+   * later marked `unknown` by inbox.recover() and never replayed blindly.
+   */
+  async function deliverPost(post, channel, botId = primaryBot.id) {
+    if (!post || !post.id) return
+    if (!inbox) return handlePost(post, channel, botId)
+    // Keyed by bot as well: two bots serving one channel must each see the post.
+    const inboxKey = `${botId}:${post.id}`
+    const record = inbox.begin(inboxKey, {
+      botId,
+      postId: post.id,
+      channelId: post.channel_id,
+      userId: post.user_id,
+    })
+    if (record && record.status !== 'received') {
+      if (record.status === 'failed') {
+        // A handler that threw did not commit the post to `seen`; retry it once
+        // the transport re-delivers, but mark it in-flight so a concurrent
+        // duplicate cannot start a second turn.
+        inbox.setStatus(inboxKey, 'received', { retriedAt: Date.now() })
+      } else {
+        logger.info(`inbound duplicate ignored post=${shortId(post.id)} status=${record.status}`)
+        return
+      }
+    }
+    try {
+      await handlePost(post, channel, botId, inboxKey)
+      inbox.setStatus(inboxKey, 'handled')
+      // Pruning is a synchronous directory scan; do it periodically, not on
+      // every message, so the shared host event loop is not delayed per post.
+      handledSincePrune += 1
+      if (handledSincePrune % 100 === 0) inbox.prune()
+    } catch (error) {
+      inbox.setStatus(inboxKey, 'failed', { error: String(error && error.message || error).slice(0, 200) })
+      throw error
+    }
+  }
+
+  async function handlePost(post, channel, botId = primaryBot.id, inboxKey = undefined) {
     const bot = bots.find((b) => b.id === botId) || primaryBot
     if (!post || !post.id) return
 
@@ -868,6 +894,68 @@ export function apply(ctx, config) {
     const rest = parsed.rest
     const replyRoot = post.root_id || undefined
 
+    // Help is handled FIRST and returns immediately: it must not touch the
+    // session map, the agent manager or the approval store. A read-only command
+    // placed after `deriveKey`/`sessionMap.touch` would still be harmless, but
+    // keeping it above them makes "no side effects" a structural property rather
+    // than a claim about every line that follows.
+    if (command === 'dsh-help' || command === 'help') {
+      await say(bot, post.channel_id, renderHelp(rest), replyRoot)
+      return
+    }
+
+    // DSH-036: Task Domain entry. Read-only w.r.t. the session map; it must
+    // not create a session, an agent or a target.
+    if (command === 'dsh-task' && rest.startsWith('card ')) {
+      const taskId = rest.slice(5).trim()
+      if (!taskId) { await say(bot, post.channel_id, '用法：`/dsh-task card <task_id>`', replyRoot); return }
+      const mm = clientFor(bot.id)
+      const port = process.env.DSH_TASK_ACTION_PORT || '8741'
+      const secret = process.env.DSH_TASK_ACTION_SECRET || actionSecret
+      const token = actorTokenFor(post.user_id)
+      if (!token) { await say(bot, post.channel_id, '🚫 无 Task 身份，无法生成审批卡。', replyRoot); return }
+      const base = process.env.DSH_TASK_URL || 'http://127.0.0.1:8731'
+      let detail
+      try {
+        const r = await fetch(`${base}/api/tasks/${encodeURIComponent(taskId)}/detail`, { headers: { Authorization: `Bearer ${token}` } })
+        if (!r.ok) throw new Error(`HTTP ${r.status}`)
+        detail = await r.json()
+      } catch (err) {
+        await say(bot, post.channel_id, `⚠️ 读取任务失败：${err.message}`, replyRoot); return
+      }
+      const ctx = { taskId, planVersionId: detail.plan.planVersionId,
+        approvalId: detail.approval.approvalRequestId,
+        projectionHash: detail.approval.projectionHash }
+      const card = {
+        message: `审批 Task ${taskId}`,
+        props: { attachments: [{
+          title: `Task ${taskId}`,
+          text: `Plan ${detail.plan.versionNo} · 仅此版本可批准`,
+          actions: [
+            { id: 'approve', name: 'Approve', integration: { url: `http://127.0.0.1:${port}/action?token=${secret}` },
+              context: ctx },
+            { id: 'deny', name: 'Deny', integration: { url: `http://127.0.0.1:${port}/action?token=${secret}` },
+              context: ctx },
+          ],
+        }] },
+      }
+      await mm.sendCard(post.channel_id, replyRoot, card)
+      return
+    }
+    if (command === 'dsh-task') {
+      // 036: the event's user_id is only an input; confirm the account is a
+      // human Mattermost user before mapping it to a Task actor.
+      const mm = clientFor(bot.id)
+      const mmUser = mm ? await mm.fetchUser(post.user_id) : undefined
+      if (!mmUser || mmUser.is_bot || Number(mmUser.delete_at) > 0) {
+        await say(bot, post.channel_id, '🚫 该账号不能使用 Task 入口（human-only）。', replyRoot)
+        return
+      }
+      const out = await handleTaskCommand({ userId: post.user_id, channelId: post.channel_id, text: rest })
+      await say(bot, post.channel_id, out, replyRoot)
+      return
+    }
+
     let key = deriveKey(post, channel)
     let entry
     try {
@@ -882,7 +970,8 @@ export function apply(ctx, config) {
           kind: 'task',
         })
         rememberTarget(bot.id, key, entry)
-        await dispatch(entry, rest, { label: 'task' })
+        markInitiator(entry.sessionId, post.user_id, post.id)
+        await dispatch(entry, rest, { label: 'task', inboxKey })
         return
       }
 
@@ -905,7 +994,8 @@ export function apply(ctx, config) {
       if (command === 'steer') {
         entry = sessionMap.entryFor(bot.id, key)
         if (!rest) { await say(bot, post.channel_id, '用法：`/steer <补充指令>`', replyRoot); return }
-        await dispatch(entry, rest, { mode: 'steer', label: 'steer' })
+        markInitiator(entry.sessionId, post.user_id, post.id)
+        await dispatch(entry, rest, { mode: 'steer', label: 'steer', inboxKey })
         return
       }
 
@@ -1022,13 +1112,7 @@ export function apply(ctx, config) {
       // is exactly the "silently becomes chat" failure this change removes.
       if (command) {
         logger.info(`unknown command bot=${bot.id} ch=${shortId(post.channel_id)} cmd=/${command}`)
-        await say(
-          bot,
-          post.channel_id,
-          `⚠️ 未知命令 \`/${command}\`。可用：` +
-          KNOWN_COMMANDS.map((c) => `\`/${c}\``).join(' '),
-          replyRoot,
-        )
+        await say(bot, post.channel_id, unknownCommandText(command), replyRoot)
         return
       }
 
@@ -1040,18 +1124,26 @@ export function apply(ctx, config) {
         kind: 'chat',
       })
       rememberTarget(bot.id, key, entry)
-      await dispatch(entry, parsed.stripped || text, { label: 'chat' })
+      markInitiator(entry.sessionId, post.user_id, post.id)
+      await dispatch(entry, parsed.stripped || text, { label: 'chat', inboxKey })
     } catch (error) {
       logger.error(`inbound failed bot=${bot.id}: ${error.stack || error.message}`)
       try { await say(bot, post.channel_id, `⚠️ 处理失败：${error.message}`, replyRoot) } catch { /* ignore */ }
+      // Propagate so the transport/inbox can mark the receipt `failed` instead
+      // of committing the post to `seen` and losing it forever.
+      throw error
     }
   }
 
   /** Agent ready (in-process) -> hand the message to that same live agent. */
-  async function dispatch(entry, text, { mode = 'followup', label = 'chat' } = {}) {
+  async function dispatch(entry, text, { mode = 'followup', label = 'chat', inboxKey = undefined } = {}) {
     const agent = await ensureAgentFor(entry.sessionId)
     const message = createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } })
     const running = agent.status === 'running'
+    // Write-ahead intent BEFORE handing the message to the agent: if the process
+    // dies after this point, recovery marks the record unknown instead of
+    // replaying a turn that may already have run.
+    if (inbox && inboxKey) inbox.setStatus(inboxKey, 'dispatched', { dispatchedAt: Date.now() })
     if (mode === 'steer' && running) agent.steer(message)
     else agent.followup(message)
     agentManager.touchActivity(entry.sessionId)
@@ -1283,6 +1375,12 @@ export function apply(ctx, config) {
       // One client per configured bot. Each gets its own token, WebSocket,
       // dedup/backfill state file and reconnect loop, so a failure or an outage
       // in one bot cannot silence another.
+      if (config.inboundInbox) {
+        inbox = createInbox({ dir: join(stateDir, 'inbox'), logger })
+        try { inbox.recover() } catch (error) { logger.warn(`inbox recovery failed: ${error.message}`) }
+      } else {
+        inbox = null
+      }
       const ready = []
       for (const bot of bots) {
         const token = await resolveTokenFor(bot)
@@ -1292,6 +1390,25 @@ export function apply(ctx, config) {
             `token=${token ? 'set' : 'missing'}）`,
           )
           continue
+        }
+        // R6-B1 P0-2: one consumer per (stateDir, bot). If another live process
+        // owns the lock we skip this bot entirely: no socket, no consumption,
+        // no Agent turn. Lock contention is never "assume we own it".
+        if (config.singleConsumer) {
+          const lock = createConsumerLock({
+            stateDir, botId: bot.id, logger, staleMs: config.consumerStaleMs,
+          })
+          const acquired = lock.acquire()
+          if (!acquired.ok) {
+            stats.consumerBlocked = (stats.consumerBlocked || 0) + 1
+            logger.warn(
+              `consumer guard: bot ${bot.id} skipped (${acquired.code}` +
+              `${acquired.holder ? `, holder pid=${acquired.holder.pid}` : ''})`,
+            )
+            continue
+          }
+          if (serveDisposed) { lock.release(); break }
+          consumerLocks.set(bot.id, lock)
         }
         clients.set(bot.id, createMattermostClient({
           baseUrl: bot.baseUrl,
@@ -1307,6 +1424,14 @@ export function apply(ctx, config) {
         }))
         ready.push(bot)
       }
+      if (serveDisposed) {
+        for (const lock of consumerLocks.values()) { try { lock.release() } catch { /* ignore */ } }
+        consumerLocks.clear()
+        for (const mm of clients.values()) { try { mm.stop() } catch { /* ignore */ } }
+        clients.clear()
+        logger.warn('startup aborted: plugin disposed during startup')
+        return
+      }
       if (clients.size === 0) {
         logger.warn('没有可用的 bot，插件待机（检查 baseUrl / tokenRef）')
         return
@@ -1316,6 +1441,20 @@ export function apply(ctx, config) {
         cwd,
         idleTtlMs: config.idleAgentTtlMs,
         onEvict: () => { stats.evicted += 1 },
+        // R6-B1 P0-5: capability boundary for every Mattermost agent.
+        policy: {
+          enabled: config.agentPolicyEnabled,
+          allow: config.agentAllowTools,
+          allowExtra: [
+            ...config.agentAllowExtra,
+            ...(config.agentNetworkEnabled ? config.agentNetworkTools : []),
+          ],
+          denyExtra: config.agentDenyExtra,
+          workspaceRoot: cwd,
+          sandboxMode: config.agentSandboxMode,
+          approvalPolicy: config.agentApprovalPolicy,
+          requirePolicy: config.requireAgentPolicy,
+        },
       })
       outbound = createOutbound({
         logger,
@@ -1371,7 +1510,7 @@ export function apply(ctx, config) {
         // can never be attributed to the wrong bot, and a reaction is routed to
         // the client whose identity the user actually reacted to.
         await mm.start({
-          onPost: (post, channel) => handlePost(post, channel, bot.id),
+          onPost: (post, channel) => deliverPost(post, channel, bot.id),
           onReaction: (reaction) => handleReaction(reaction, bot.id),
         })
       }
@@ -1416,6 +1555,9 @@ export function apply(ctx, config) {
               leaseMs: config.jobLeaseMs,
               maxDispatchPerTick: config.maxDispatchPerTick,
               busyRetryMs: config.jobBusyRetryMs,
+              // R6-B1 P0-3: a job-originated turn is initiated by the job's
+              // creator, not by whoever spoke last in the channel.
+              onDispatched: (job) => markInitiator(job.sessionId, job.createdBy, `job:${job.id}`),
             })
             const recovery = await scheduler.start()
             logger.info(
@@ -1453,6 +1595,7 @@ export function apply(ctx, config) {
     })().catch((error) => logger.error(`startup failed (dsh keeps running): ${error.stack || error.message}`))
 
     return async () => {
+      serveDisposed = true
       if (sweepTimer) clearInterval(sweepTimer)
       if (scheduler) await scheduler.stop().catch(() => {})
       if (jobToolsDispose) { try { jobToolsDispose() } catch { /* ignore */ } }
@@ -1467,8 +1610,99 @@ export function apply(ctx, config) {
       // re-opened, unchanged, by the next process.
       if (jobStore) await jobStore.close().catch(() => {})
       if (faultStore) await faultStore.close().catch(() => {})
+      for (const lock of consumerLocks.values()) { try { lock.release() } catch { /* ignore */ } }
+      consumerLocks.clear()
     }
   }, 'dsh-mattermost.serve')
+
+  // 037-R1-F: approval card action endpoint (isolated). Actor identity comes
+  // from the Mattermost callback user_id; client-supplied actor is never trusted.
+  const actionPort = Number(process.env.DSH_TASK_ACTION_PORT || 8741)
+  const actionSecret = randomBytes(16).toString('hex')
+  const actionServer = createServer(async (req, res) => {
+    const send = (st, obj) => { const b = JSON.stringify(obj); res.writeHead(st, {'Content-Type':'application/json'}); res.end(b) }
+    let reqUrl
+    try { reqUrl = new URL(req.url, 'http://127.0.0.1') } catch { return send(400, { error: 'BAD_URL' }) }
+    if (req.method !== 'POST' || reqUrl.pathname !== '/action') return send(404, { error: 'NOT_FOUND' })
+    const got = reqUrl.searchParams.get('token') || ''
+    const want = process.env.DSH_TASK_ACTION_SECRET || actionSecret
+    if (got.length !== want.length || !timingSafeEqual(Buffer.from(got), Buffer.from(want))) {
+      return send(401, { error: 'ACTION_TOKEN_REQUIRED' })
+    }
+    let raw = ''
+    for await (const chunk of req) raw += chunk
+    let body = {}
+    try { body = JSON.parse(raw || '{}') } catch { return send(400, { error: 'INVALID_JSON' }) }
+    try {
+      const mm = clientFor(primaryBot.id)
+      const user = body.user_id ? await mm.fetchUser(body.user_id) : undefined
+      if (!user || user.is_bot || Number(user.delete_at) > 0) return send(403, { error: 'HUMAN_ONLY' })
+      const token = actorTokenFor(body.user_id)
+      if (!token) return send(403, { error: 'NO_IDENTITY' })
+      const taskId = body.context && body.context.taskId
+      const command = body.action_id === 'approve' ? 'approve' : body.action_id === 'deny' ? 'deny' : null
+      if (!taskId || !command) return send(400, { error: 'INVALID_ACTION' })
+      const base = process.env.DSH_TASK_URL || 'http://127.0.0.1:8731'
+      const tRes = await fetch(`${base}/api/tasks/${encodeURIComponent(taskId)}`, { headers: { Authorization: `Bearer ${token}` } })
+      if (!tRes.ok) return send(403, { error: 'TASK_FORBIDDEN' })
+      const task = await tRes.json()
+      const dRes = await fetch(`${base}/api/tasks/${encodeURIComponent(taskId)}/detail`, { headers: { Authorization: `Bearer ${token}` } })
+      if (!dRes.ok) return send(403, { error: 'TASK_FORBIDDEN' })
+      const detail = await dRes.json()
+      const ctx = body.context || {}
+      const stale = ctx.planVersionId !== detail.plan.planVersionId ||
+        ctx.approvalId !== detail.approval.approvalRequestId ||
+        ctx.projectionHash !== detail.approval.projectionHash ||
+        ctx.taskId !== taskId
+      if (stale) return send(409, { error: 'STALE_CARD' })
+      const cRes = await fetch(`${base}/api/tasks/${encodeURIComponent(taskId)}/commands`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ command, expectedVersion: task.version }),
+      })
+      const out = await cRes.json().catch(() => ({}))
+      if (!cRes.ok) return send(cRes.status, { error: out.error || 'DECISION_FAILED' })
+      return send(200, { update: { message: `${command} recorded for ${taskId}`, props: { attachments: [] } } })
+    } catch (err) {
+      return send(500, { error: 'ACTION_INTERNAL', detail: String(err && err.message || err) })
+    }
+  })
+  // R6-B1 P0-1: an async listen error must never become an uncaught exception
+  // that kills the DSH host. Port contention disables THIS endpoint only; the
+  // rest of the plugin (and the host) keeps running.
+  const actionState = { listening: false, error: null, port: actionPort }
+  let actionDisposed = false
+  actionServer.on('error', (error) => {
+    actionState.listening = false
+    actionState.error = error && error.code ? `${error.code}: ${error.message}` : String(error)
+    logger.warn(`action server error on 127.0.0.1:${actionPort} (${actionState.error}); endpoint disabled, plugin continues`)
+  })
+  actionServer.on('listening', () => {
+    actionState.listening = true
+    actionState.error = null
+    logger.info(`action server listening on 127.0.0.1:${actionPort}`)
+    // Dispose raced an in-flight listen(): close now that the socket exists,
+    // otherwise the port stays bound after unload and the next apply fails.
+    if (actionDisposed) {
+      try { actionServer.close() } catch { /* ignore */ }
+    }
+  })
+  try {
+    actionServer.listen(actionPort, '127.0.0.1')
+  } catch (error) {
+    actionState.error = error && error.code ? `${error.code}: ${error.message}` : String(error)
+    logger.warn(`action server could not start (${actionState.error}); endpoint disabled, plugin continues`)
+  }
+  ctx.effect(() => () => {
+    actionDisposed = true
+    // Always attempt close, not only when `listening` is already true: dispose
+    // can run while the listen callback is still pending (worker A).
+    try { actionServer.close() } catch (error) {
+      if (error && error.code !== 'ERR_SERVER_NOT_RUNNING') {
+        logger.warn(`action server close failed: ${error.message}`)
+      }
+    }
+  })
 
   ctx.provide('mattermost', {
     status: () => {
@@ -1486,6 +1720,7 @@ export function apply(ctx, config) {
         authorized: stats.authorized,
         unauthorized: stats.unauthorized,
         chainRejected: stats.chainRejected,
+        consumerBlocked: stats.consumerBlocked || 0,
         channelRejected: stats.channelRejected,
         bots: bots.map((bot) => {
           const mm = clients.get(bot.id)
@@ -1502,6 +1737,7 @@ export function apply(ctx, config) {
           }
         }),
         approvals: approvals.stats(),
+        action: { ...actionState },
       }
     },
     sessionIdFor,

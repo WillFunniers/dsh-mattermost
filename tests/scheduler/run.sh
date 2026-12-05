@@ -8,7 +8,7 @@
 #   ./run.sh T11 T22      run a subset, by group name
 #
 # T6/T17 need a shortened idle TTL and are run by run-eviction.sh, not here.
-# Evidence is written to scheduler-test/evidence/.
+# Evidence is written to tests/scheduler/evidence/.
 set -u
 
 # Harness locations. Neither is baked in: point them at your own setup.
@@ -17,7 +17,7 @@ MMT_HOME="${MMT_HOME:-$HOME/.dsh-mmt-test}"
 # exactly (plus exe == node), so it can never latch onto production or a shell.
 MMT_PROFILE="${MMT_PROFILE:-mmt-test}"
 BIN="${MMT_BIN:?set MMT_BIN to the harness checkout that holds restart-test.sh and mm.sh}"
-REPO="$(cd "$(dirname "$0")/.." && pwd)"
+REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 P="${PROBE:-http://127.0.0.1:3091}"
 CH="${MM_TEST_CHANNEL:?set MM_TEST_CHANNEL to your Mattermost channel id}"
 OWNER="${MM_TEST_OWNER:?set MM_TEST_OWNER to your authorized Mattermost user id}"

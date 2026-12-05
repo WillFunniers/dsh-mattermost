@@ -8,13 +8,13 @@
 // outbound message in memory, so the D1 cases can assert on what the bot
 // replied without touching any real deployment.
 //
-//   node feature-test/d1-fake-mattermost.mjs <port> <channelId> [botId] [username]
+//   node tests/feature/d1-fake-mattermost.mjs <port> <channelId> [botId] [username]
 //
 // Read back what was posted: GET /__posts
 import http from 'node:http'
 import { createRequire } from 'node:module'
 
-const require = createRequire('/opt/node-v24.20.0/lib/node_modules/@deepseek-ai/dsh/node_modules/ws/index.js')
+const require = createRequire(process.env.DSH_INSTALL_ROOT ? `${process.env.DSH_INSTALL_ROOT}/package.json` : import.meta.url)
 const { WebSocketServer } = require('ws')
 
 const PORT = Number(process.argv[2] || 3099)

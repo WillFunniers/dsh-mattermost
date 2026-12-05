@@ -13,7 +13,7 @@
 # Environment overrides:
 #   AB_REPO, AB_CFG, AB_CRED, AB_LOG, AB_SERVICE_UNIT
 #   AB_SYSTEMCTL, AB_JOURNALCTL
-#   AB_EXPECT_HEAD      expected deployed HEAD (default bcf19fd…)
+#   AB_EXPECT_HEAD      expected deployed HEAD (required; else UNKNOWN)
 #   AB_OLD_PID          MainPID before restart (required; else UNKNOWN)
 #   AB_PRE_NR           NRestarts before restart (required; else UNKNOWN)
 #   AB_EXPECTED_CFG_SHA expected config sha256 (required; else UNKNOWN)
@@ -31,7 +31,7 @@ REPO="${AB_REPO:-$HOME/dsh-mattermost}"
 UNIT="${AB_SERVICE_UNIT:-dsh-web}"
 SYSTEMCTL="${AB_SYSTEMCTL:-systemctl}"
 JOURNALCTL="${AB_JOURNALCTL:-journalctl}"
-EXPECT_HEAD="${AB_EXPECT_HEAD:-bcf19fd4a698e63706142181f55f05278c9e95dc}"
+EXPECT_HEAD="${AB_EXPECT_HEAD:-}"
 OLD_PID="${AB_OLD_PID:-}"
 PRE_NR="${AB_PRE_NR:-}"
 EXPECTED_CFG_SHA="${AB_EXPECTED_CFG_SHA:-}"
@@ -61,6 +61,7 @@ head_check() {
   head=$(git -C "$REPO" rev-parse HEAD 2>/dev/null) || { echo "UNKNOWN git rev-parse failed"; return; }
   dirty=$(git -C "$REPO" status --porcelain 2>/dev/null) || { echo "UNKNOWN git status failed"; return; }
   [ -z "$dirty" ] || { echo "FAIL worktree dirty"; return; }
+  [ -n "$EXPECT_HEAD" ] || { echo "UNKNOWN AB_EXPECT_HEAD not configured"; return; }
   [ "$head" = "$EXPECT_HEAD" ] || { echo "FAIL unexpected HEAD"; return; }
   [ -f "$REPO/web-route.js" ] || { echo "FAIL web-route.js missing"; return; }
   echo "PASS deployed HEAD clean"

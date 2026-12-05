@@ -10,7 +10,7 @@
 import { mkdtempSync, mkdirSync, rmSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { digest, oneLine, shortId } from '../logsafe.js'
+import { digest, oneLine, shortId } from '../../logsafe.js'
 
 let pass = 0
 let fail = 0

@@ -488,7 +488,8 @@ export function createApprovalBridge({ logger, config, deps }) {
       toolName: request.toolName,
       callId: request.callId,
       reason: request.displayReason?.zh || request.displayReason?.en || request.reason,
-      askerUserId: target.userId,
+      // R6-B1 P0-3: the initiator of the turn, not the last speaker.
+      askerUserId: (typeof deps.initiatorFor === 'function' ? deps.initiatorFor(sessionId) : undefined) || target.userId,
       botUsername: target.botUsername,
       source: 'mattermost',
       dmOnly: false,
@@ -661,6 +662,32 @@ export function createApprovalBridge({ logger, config, deps }) {
       if (approvers.length !== 1 || approvers[0] !== String(userId)) return { ok: false, code: 'not-allowed' }
     }
     if (channelId && record.channelId !== channelId) return { ok: false, code: 'wrong-channel' }
+    // R6-B1 P0-3: a decision must come from the request's initiator. A missing
+    // or untrusted identity is refused rather than assumed. Cross-user approval
+    // is only possible when the deployment opts in explicitly.
+    if (record.source !== 'web') {
+      const asker = record.askerUserId ? String(record.askerUserId) : ''
+      if (!asker) return { ok: false, code: 'no-initiator', record: serialize(record) }
+      if (String(userId) !== asker) {
+        const crossAllowed = config.allowCrossUserApproval === true
+        const inApprovers = Array.isArray(record.approvers)
+          && record.approvers.map(String).includes(String(userId))
+        if (!(crossAllowed && inApprovers)) {
+          return { ok: false, code: 'not-initiator', record: serialize(record) }
+        }
+      }
+    }
+    // The session must still be the one the card was issued for. Web-origin
+    // records are deliberately excluded: they live in the Web session store and
+    // can never appear in this plugin's `targets` map, so checking them here
+    // would make every Web DM card undecidable.
+    if (record.source !== 'web' && typeof deps.lookupTarget === 'function') {
+      const current = deps.lookupTarget(record.sessionId)
+      if (!current) return { ok: false, code: 'stale-session', record: serialize(record) }
+      if (record.chatKey && current.chatKey && String(current.chatKey) !== String(record.chatKey)) {
+        return { ok: false, code: 'stale-session', record: serialize(record) }
+      }
+    }
     if (record.outcome !== 'pending') {
       return { ok: false, code: record.outcome === 'expired' ? 'expired' : 'settled', record: serialize(record) }
     }

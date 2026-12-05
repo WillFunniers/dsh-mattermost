@@ -16,9 +16,9 @@
 #   AB_REPO             production repository
 #   AB_SERVICE_UNIT     systemd unit (default dsh-web)
 #   AB_SYSTEMCTL        systemctl command (default systemctl)
-#   AB_EXPECT_HEAD      expected current HEAD (default d61d34d…)
-#   AB_EXPECT_A3        expected A3 commit (default a3ff375…)
-#   AB_EXPECT_TARGET    expected deploy target (default bcf19fd…)
+#   AB_EXPECT_HEAD      expected current HEAD (required for the git check)
+#   AB_EXPECT_A3        expected A3 commit (required)
+#   AB_EXPECT_TARGET    expected deploy target (required)
 #   AB_BUNDLE           bundle path (optional; missing => UNKNOWN)
 #   AB_BUNDLE_SHA       sha256 file for the bundle (optional)
 #   AB_EXPECTED_CFG_SHA expected config sha256 (optional; missing => UNKNOWN)
@@ -33,9 +33,9 @@ PROFILE="${AB_CFG:-$HOME/.dsh/profiles/web/cordis.patch.yml}"
 REPO="${AB_REPO:-$HOME/dsh-mattermost}"
 UNIT="${AB_SERVICE_UNIT:-dsh-web}"
 SYSTEMCTL="${AB_SYSTEMCTL:-systemctl}"
-EXPECT_HEAD="${AB_EXPECT_HEAD:-d61d34d01190b1cc6025e7e5482acf12a6a318f5}"
-EXPECT_A3="${AB_EXPECT_A3:-a3ff3751c0ec33a8cd57ab7213b0c20a7dc104df}"
-EXPECT_TARGET="${AB_EXPECT_TARGET:-bcf19fd4a698e63706142181f55f05278c9e95dc}"
+EXPECT_HEAD="${AB_EXPECT_HEAD:-}"
+EXPECT_A3="${AB_EXPECT_A3:-}"
+EXPECT_TARGET="${AB_EXPECT_TARGET:-}"
 BUNDLE="${AB_BUNDLE:-}"
 EXPECTED_CFG_SHA="${AB_EXPECTED_CFG_SHA:-}"
 
@@ -79,6 +79,7 @@ git_check() {
   head=$(git -C "$REPO" rev-parse HEAD 2>/dev/null) || { echo "UNKNOWN git rev-parse failed"; return; }
   dirty=$(git -C "$REPO" status --porcelain 2>/dev/null) || { echo "UNKNOWN git status failed"; return; }
   [ -z "$dirty" ] || { echo "FAIL worktree dirty"; return; }
+  [ -n "$EXPECT_HEAD$EXPECT_A3$EXPECT_TARGET" ] || { echo "UNKNOWN AB_EXPECT_HEAD/A3/TARGET not configured"; return; }
   [ "$head" = "$EXPECT_HEAD" ] || { echo "FAIL unexpected HEAD"; return; }
   git -C "$REPO" cat-file -e "${EXPECT_A3}^{commit}" 2>/dev/null || { echo "UNKNOWN A3 commit not present"; return; }
   git -C "$REPO" cat-file -e "${EXPECT_TARGET}^{commit}" 2>/dev/null || { echo "UNKNOWN target commit not present"; return; }

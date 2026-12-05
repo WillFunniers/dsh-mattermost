@@ -11,7 +11,7 @@
 // member list, never from the `dm:` chat-key prefix: a channel created as a DM
 // can be a group DM (`type: 'G'`) or can gain a third member.
 //
-// Run: node --test feature-test/web-route.test.mjs
+// Run: node --test tests/feature/web-route.test.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
@@ -33,8 +33,8 @@ import {
   parseChatKey,
   splitScopedKey,
   resolveFixedChannel,
-} from '../web-route.js'
-import { Config } from '../index.js'
+} from '../../web-route.js'
+import { Config } from '../../index.js'
 
 const HOUR = 60 * 60 * 1_000
 const NOW = Date.parse('2026-11-03T00:00:00Z')

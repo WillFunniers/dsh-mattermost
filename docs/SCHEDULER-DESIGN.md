@@ -68,7 +68,7 @@ something whose lifetime is independent of the agent.
 ## 2. Audit: what DSH core already provides
 
 Audited against DSH `0.1.7-rc.1` at
-`/opt/node-v24.20.0/lib/node_modules/@deepseek-ai/dsh/`.
+`<DSH install dir>/`.
 
 | Capability | Exists | Package | Durable | Reusable by a plugin |
 |---|---|---|---|---|

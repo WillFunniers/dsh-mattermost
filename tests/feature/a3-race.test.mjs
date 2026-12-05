@@ -8,11 +8,11 @@
 //   4. every loser is cleaned up: timer, abort listener, reaction route;
 //   5. a notification failure never decides a Web request, and never throws.
 //
-// Run: node --unhandled-rejections=strict --test feature-test/a3-race.test.mjs
+// Run: node --unhandled-rejections=strict --test tests/feature/a3-race.test.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { createApprovalBridge } from '../approvals.js'
+import { createApprovalBridge } from '../../approvals.js'
 
 const BOT = 'bot0'
 const DM = 'dmchan1'
