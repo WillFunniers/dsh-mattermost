@@ -2,6 +2,40 @@
 
 All notable changes to this project are documented here.
 
+## [0.3.2] - 2026-12-17
+
+### Fixed
+
+- **DSH compatibility range**: `engines.dsh` now declares
+  `>=0.2.2-rc.5 <0.2.3-0 || >=0.3.0-rc.3 <0.3.1-0`. Executed on DSH 0.2.2-rc.5
+  (rollback baseline) and 0.3.0-rc.3 (current production). In-range but not
+  individually tested: DSH 0.2.2 final and subsequent 0.2.2 prereleases, plus
+  0.3.0-rc.4+ and 0.3.0 final (same release lines). Rejected: 0.2.2-rc.4 and earlier, 0.2.3-alpha.1 and later
+  0.2.x, 0.3.0-alpha.1 through 0.3.0-rc.2, 0.3.1-rc.1/0.3.1 and later, 0.4.0+.
+  The previous `>=0.2.2-rc.5 <0.3.0` range excluded the 0.3.0 stable line (it
+  admitted 0.3.0 prereleases only through semver's prerelease rule) and would
+  reject 0.3.0 stable.
+- **Peer ranges**: the six `@deepseek-ai/dsh-*` peer ranges now match
+  `engines.dsh`; DSH's own compatibility check still uses `engines.dsh` alone.
+- **Clean-install smoke test**: no longer hardcodes DSH 0.2.1-rc.2 and no longer
+  compares an installed peer version to a semver range with string equality;
+  it validates DSH against `engines.dsh` and each host peer against its range.
+
+### Added
+
+- `tests/r6/host-compat-tests.mjs`: checks the manifest against DSH's real
+  compatibility evaluator, the accepted/rejected version matrix, DSH's
+  engines-vs-peer precedence, and a real plugin import/config smoke test.
+
+### Unchanged
+
+- DSH 0.3.0-rc.3 host APIs used by the plugin (`ctx.agents`, `tools.guard`,
+  `workingDirectory`, `sandbox/mode`, `approval/policy`, `sessionQuery`,
+  `storageDomain`) were checked against the installed 0.3.0-rc.3 packages with
+  no API change required.
+- No change to the tool allowlist, workspace boundary, network default-off
+  policy, or Mattermost runtime behavior.
+
 ## [0.3.1] - 2026-12-05
 
 ### Fixed
