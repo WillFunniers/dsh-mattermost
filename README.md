@@ -19,12 +19,12 @@ Mattermost  ──WebSocket──▶  dsh-mattermost  ──▶  DSH Web process
 
 ---
 
-## Security model (0.3.1)
+## Security model (0.3.2)
 
-0.3.0 added an explicit, plugin-level capability boundary around Mattermost agents; 0.3.1 aligns the agent working directory with the workspace, hardens root-identity checks, and compacts `/dsh-help`. Read this section before deploying.
+0.3.0 added an explicit, plugin-level capability boundary around Mattermost agents; 0.3.1 aligns the agent working directory with the workspace, hardens root-identity checks, and compacts `/dsh-help`; 0.3.2 updates the DSH compatibility range for DSH 0.3.0-rc.3. Read this section before deploying.
 
 1. **Positioning and runtime.** `dsh-mattermost` is a DSH plugin that loads inside the DSH Web process; Mattermost is an entry point, not a separate execution service.
-2. **DSH version.** Requires DSH `>=0.2.2-rc.5 <0.3.0` (see `engines`). The tool policy relies on the `tools.guard` API available in that range. The policy also applies to turns driven from the shared DSH Web GUI on the same agent, not only to Mattermost-originated turns.
+2. **DSH version.** Requires DSH `>=0.2.2-rc.5 <0.2.3-0 || >=0.3.0-rc.3 <0.3.1-0` (see `engines.dsh`). Tested against DSH 0.2.2-rc.5 and 0.3.0-rc.3. The range also admits DSH 0.2.2 stable and later 0.2.2 prereleases, plus 0.3.0 stable and subsequent 0.3.0 prereleases (the same release lines); those are not individually tested. DSH 0.3.1+ and 0.2.3+ are excluded until tested. The tool policy relies on the `tools.guard` API available in that range. The policy also applies to turns driven from the shared DSH Web GUI on the same agent, not only to Mattermost-originated turns.
 3. **Install and configure.** Install the package into a DSH profile (`dsh plugin --profile web add <path>`), then configure `baseUrl`, `tokenRef` (or `token`), `channels`, `allowedUsers` and the security knobs described below.
 4. **Bot setup.** Create a Mattermost bot account, put its token in a file/secret store referenced by `tokenRef`, and keep the bot out of channels it does not need.
 5. **User and channel authorization.** `allowedUsers` is a default-deny admission list; `channels` is an optional allowlist (empty means every channel the bot is in). This gates **who may start a turn**, not what the turn can do.
@@ -323,11 +323,15 @@ Never commit Mattermost credentials to the repository. Provide the token through
 
 This is a **source-installed DSH plugin**, not a standalone Node application. It requires:
 
-- **DSH 0.2.2-rc.5** — the host supplies the `@deepseek-ai/dsh-*` runtime packages declared as `peerDependencies`.
-- **Node.js 24** and **pnpm** (the validated toolchain).
+- **DSH 0.2.2-rc.5 or 0.3.0-rc.3** (declared range `>=0.2.2-rc.5 <0.2.3-0 || >=0.3.0-rc.3 <0.3.1-0`) — the host supplies the `@deepseek-ai/dsh-*` runtime packages declared as `peerDependencies`. DSH 0.3.0 requires Node.js `^24.22.3 || >=26.13.1`; production uses Node 24.24.0.
+- **Node.js `^24.22.3 || >=26.13.1` (for DSH 0.3.0; Node 24.24.0 in production) and pnpm** — the validated toolchain.
 - One plugin-owned dependency, `@deepseek-ai/schemastery` (`~3.18.5`), installed by the steps below.
 
 The plugin does not install the six DSH runtime peer packages itself. DSH resolves them from its own installation. `pnpm-workspace.yaml` sets `autoInstallPeers: false` so a local install does not create a second, potentially incompatible copy. Do not add those peers to the profile.
+
+### DSH compatibility
+
+`engines.dsh` is `>=0.2.2-rc.5 <0.2.3-0 || >=0.3.0-rc.3 <0.3.1-0`, with every `@deepseek-ai/dsh-*` peer range kept identical. The plugin was loaded and tested on DSH **0.2.2-rc.5** (the previous production runtime and rollback target) and on **0.3.0-rc.3** (the current production runtime): startup, policy installation, Mattermost WebSocket connection and the full offline suite pass on both. DSH evaluates `engines.dsh` with prerelease versions included; when `engines.dsh` is present it alone decides compatibility and the peer ranges are ignored by the loader (they still matter to package managers). Versions below 0.2.2-rc.5, 0.2.3-alpha and later 0.2.x, 0.3.0 prereleases before rc.3, 0.3.1 and later, and 0.4.0+ are rejected. DSH 0.2.2 final and later 0.2.2 prereleases, 0.3.0 final and later 0.3.0 prereleases are in range but not individually tested; re-run `bash tests/r6/run.sh` (including the compatibility check) before and after upgrading DSH.
 
 1. Clone and install the plugin-owned dependency:
 
@@ -372,7 +376,7 @@ The plugin does not install the six DSH runtime peer packages itself. DSH resolv
 ### Troubleshooting installation
 
 - `ERR_MODULE_NOT_FOUND: @deepseek-ai/schemastery`: step 1 was skipped or failed. Run `pnpm install --prod --ignore-scripts` in the checkout.
-- `Cannot find package '@deepseek-ai/dsh-*'`: the DSH host is not 0.2.2-rc.5, or it does not supply the declared peers. Install the matching DSH release.
+- `Cannot find package '@deepseek-ai/dsh-*'`: the DSH host is not in the supported range (0.2.2-rc.5 line or 0.3.0-rc.3 line), or it does not supply the declared peers. Install a matching DSH release.
 - The plugin row is absent from `--dump-config`: it is not in `dsh.profile.bundles`; add it.
 - `failed to import` with another module: run the clean-install smoke test and include the full log.
 
@@ -871,12 +875,12 @@ The plugin is plain ESM JavaScript. There is no build step or bundler. It has on
   "main": "index.js",
   "dependencies": { "@deepseek-ai/schemastery": "~3.18.5" },
   "peerDependencies": {
-    "@deepseek-ai/dsh-agent": ">=0.2.1-rc.2 <0.3.0",
-    "@deepseek-ai/dsh-llm": ">=0.2.1-rc.2 <0.3.0",
-    "@deepseek-ai/dsh-storage-domain": ">=0.2.1-rc.2 <0.3.0",
-    "@deepseek-ai/dsh-tools": ">=0.2.1-rc.2 <0.3.0",
-    "@deepseek-ai/dsh-credentials": ">=0.2.1-rc.2 <0.3.0",
-    "@deepseek-ai/dsh-scope": ">=0.2.1-rc.2 <0.3.0"
+    "@deepseek-ai/dsh-agent": ">=0.2.2-rc.5 <0.2.3-0 || >=0.3.0-rc.3 <0.3.1-0",
+    "@deepseek-ai/dsh-llm": ">=0.2.2-rc.5 <0.2.3-0 || >=0.3.0-rc.3 <0.3.1-0",
+    "@deepseek-ai/dsh-storage-domain": ">=0.2.2-rc.5 <0.2.3-0 || >=0.3.0-rc.3 <0.3.1-0",
+    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.5 <0.2.3-0 || >=0.3.0-rc.3 <0.3.1-0",
+    "@deepseek-ai/dsh-credentials": ">=0.2.2-rc.5 <0.2.3-0 || >=0.3.0-rc.3 <0.3.1-0",
+    "@deepseek-ai/dsh-scope": ">=0.2.2-rc.5 <0.2.3-0 || >=0.3.0-rc.3 <0.3.1-0"
   },
   "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
 }

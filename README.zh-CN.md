@@ -20,16 +20,16 @@ Mattermost  ──WebSocket──▶  dsh-mattermost  ──▶  DSH Web 进程
 
 ---
 
-## 安全模型（0.3.1）
+## 安全模型（0.3.2）
 
 - **工具 Allowlist（默认拒绝）**：Mattermost agent 只能调用白名单内的工具；未知工具、`bash`/`pwsh`/`write`/`edit`/`plugin_manager`/`subagent`/`workflow`/宿主 `schedule_*`/MCP 资源工具等默认拒绝。
 - **网络工具默认关闭**：`web_fetch`/`web_search` 需显式 `agentNetworkEnabled: true`；插件无法做域名/IP/私网/重定向级别的出口控制。
 - **路径边界**：`read`/`read_image`/`glob`/`grep`/`present` 仅允许插件 workspace 内的路径；`~`、`..`、符号链接逃逸、workspace 根被替换均拒绝。
 - **审批**：审批卡只允许发起人或显式配置的审批人处理。
 - **插件策略不是 OS 隔离**：进程、用户、文件系统、网络仍共享宿主权限。
-- **已知残余风险**：TOCTOU、硬链接、opt-in 后的网络出口、adoption 窗口。0.3.1 将 agent 工作目录对齐到 workspace、加固根身份检查，并压缩 `/dsh-help`；仍为 **CONDITIONAL**，不是生产安全认证。
+- **已知残余风险**：TOCTOU、硬链接、opt-in 后的网络出口、adoption 窗口。0.3.1 将 agent 工作目录对齐到 workspace、加固根身份检查，并压缩 `/dsh-help`；0.3.2 将 DSH 兼容范围更新为 `>=0.2.2-rc.5 <0.2.3-0 || >=0.3.0-rc.3 <0.3.1-0`（已在 DSH 0.2.2-rc.5 与 0.3.0-rc.3 上验证）；仍为 **CONDITIONAL**，不是生产安全认证。
 
-详见英文 README 的 “Security model (0.3.0)” 一节。
+详见英文 README 的 “Security model (0.3.2)” 一节。
 
 ### 安全配置项
 
@@ -292,8 +292,8 @@ unauthorized inbound userId=<id> channelId=<id> reason=unauthorized
 
 本仓库是**在 DSH 内以源码安装的插件**，不是独立 Node 应用。它需要：
 
-- **DSH 0.2.2-rc.5**：宿主提供声明为 `peerDependencies` 的六个 `@deepseek-ai/dsh-*` 运行时包。
-- **Node.js 24** 与 **pnpm**（已验证的工具链）。
+- **DSH 0.2.2-rc.5 或 0.3.0-rc.3**（声明范围 `>=0.2.2-rc.5 <0.2.3-0 || >=0.3.0-rc.3 <0.3.1-0`）：宿主提供声明为 `peerDependencies` 的六个 `@deepseek-ai/dsh-*` 运行时包。
+- **Node.js `^24.22.3 || >=26.13.1`**（DSH 0.3.0 要求；生产使用 Node 24.24.0）与 **pnpm**（已验证的工具链）。
 - 一个由插件自行安装的依赖：`@deepseek-ai/schemastery`（`~3.18.5`）。
 
 插件不会自行安装六个 DSH 运行时 peer 包，DSH 会从自身安装中解析它们。`pnpm-workspace.yaml` 设置 `autoInstallPeers: false`，避免本地安装生成第二份可能不兼容的副本。不要把这些 peer 包加入 profile。
@@ -341,9 +341,13 @@ unauthorized inbound userId=<id> channelId=<id> reason=unauthorized
 ### 安装排错
 
 - `ERR_MODULE_NOT_FOUND: @deepseek-ai/schemastery`：第 1 步未执行或失败。在 checkout 中运行 `pnpm install --prod --ignore-scripts`。
-- `Cannot find package '@deepseek-ai/dsh-*'`：DSH 宿主不是 0.2.2-rc.5，或没有提供声明的 peer 包。安装匹配的 DSH 版本。
+- `Cannot find package '@deepseek-ai/dsh-*'`：DSH 宿主不在支持范围（0.2.2-rc.5 线或 0.3.0-rc.3 线），或没有提供声明的 peer 包。安装匹配的 DSH 版本。
 - `--dump-config` 中没有插件行：它不在 `dsh.profile.bundles` 中；追加它。
 - 其它模块的 `failed to import`：运行干净安装冒烟测试并附上完整日志。
+
+### DSH 兼容性
+
+`engines.dsh` 声明 `>=0.2.2-rc.5 <0.2.3-0 || >=0.3.0-rc.3 <0.3.1-0`，六个 `@deepseek-ai/dsh-*` peer 范围与之一致。插件已在 DSH **0.2.2-rc.5**（上一生产版本/回滚基线）与 **0.3.0-rc.3**（当前生产版本）上验证：加载、策略安装、Mattermost WebSocket 连接与离线测试套件均通过。DSH 的兼容性检查会把预发布版本计入匹配；存在 `engines.dsh` 时由它单独决定，peer 范围只影响包管理器。0.2.2 正式版及 0.2.2-rc.5 之后的 0.2.2 预发布、0.3.0 正式版及 0.3.0-rc.3 之后的 0.3.0 预发布在范围内但未单独测试；0.2.2-rc.5 以下、0.2.3+、0.3.0-rc.3 之前的预发布、0.3.1+ 与 0.4.0+ 会被拒绝。DSH 升级前后运行 `bash tests/r6/run.sh`（含兼容性检查）。
 
 ### 干净安装冒烟测试
 
@@ -741,12 +745,12 @@ agent 调用 schedule_job
   "main": "index.js",
   "dependencies": { "@deepseek-ai/schemastery": "~3.18.5" },
   "peerDependencies": {
-    "@deepseek-ai/dsh-agent": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-llm": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-storage-domain": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-tools": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-credentials": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-scope": "0.2.2-rc.5"
+    "@deepseek-ai/dsh-agent": ">=0.2.2-rc.5 <0.2.3-0 || >=0.3.0-rc.3 <0.3.1-0",
+    "@deepseek-ai/dsh-llm": ">=0.2.2-rc.5 <0.2.3-0 || >=0.3.0-rc.3 <0.3.1-0",
+    "@deepseek-ai/dsh-storage-domain": ">=0.2.2-rc.5 <0.2.3-0 || >=0.3.0-rc.3 <0.3.1-0",
+    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.5 <0.2.3-0 || >=0.3.0-rc.3 <0.3.1-0",
+    "@deepseek-ai/dsh-credentials": ">=0.2.2-rc.5 <0.2.3-0 || >=0.3.0-rc.3 <0.3.1-0",
+    "@deepseek-ai/dsh-scope": ">=0.2.2-rc.5 <0.2.3-0 || >=0.3.0-rc.3 <0.3.1-0"
   },
   "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
 }

@@ -19,7 +19,8 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DSH_BIN="${DSH_BIN:-dsh}"
 PNPM_BIN="${PNPM_BIN:-pnpm}"
 NODE_BIN="${NODE_BIN:-node}"
-EXPECT_DSH="${EXPECT_DSH:-0.2.1-rc.2}"
+# Optional exact-version pin; when unset the installed DSH must satisfy package.json engines.dsh.
+EXPECT_DSH="${EXPECT_DSH:-}"
 KEEP="${KEEP:-0}"
 WORK="${WORK:-$(mktemp -d "${TMPDIR:-/tmp}/dsh-mattermost-clean-XXXXXX")}"
 DSH_PKG="${DSH_PKG:-$(npm root -g 2>/dev/null)/@deepseek-ai/dsh}"
@@ -73,7 +74,19 @@ command -v "$NODE_BIN" >/dev/null 2>&1 || fail "node not found: $NODE_BIN"
 [ -f "$DSH_PKG/package.json" ] || fail "DSH package not found at $DSH_PKG (set DSH_PKG)"
 
 DSH_VERSION="$("$DSH_BIN" --version 2>/dev/null | head -1)"
-[ "$DSH_VERSION" = "$EXPECT_DSH" ] || fail "expected DSH $EXPECT_DSH, got '$DSH_VERSION'"
+if [ -n "$EXPECT_DSH" ]; then
+  [ "$DSH_VERSION" = "$EXPECT_DSH" ] || fail "expected DSH $EXPECT_DSH, got '$DSH_VERSION'"
+else
+  "$NODE_BIN" - "$DSH_PKG" "$REPO/package.json" "$DSH_VERSION" <<'JS' || fail "DSH $DSH_VERSION does not satisfy package.json engines.dsh"
+const path = require('path'), fs = require('fs')
+const dshPkg = process.argv[2], manifest = JSON.parse(fs.readFileSync(process.argv[3], 'utf8')), version = process.argv[4]
+const semver = require(path.join(dshPkg, 'node_modules', 'semver'))
+if (!manifest.engines || typeof manifest.engines.dsh !== 'string' || !semver.satisfies(version, manifest.engines.dsh, { includePrerelease: true })) {
+  console.error(`DSH ${version} is outside engines.dsh ${manifest.engines && manifest.engines.dsh}`)
+  process.exit(1)
+}
+JS
+fi
 printf 'INFO  dsh=%s node=%s pnpm=%s\n' \
   "$DSH_VERSION" "$("$NODE_BIN" -v)" "$("$PNPM_BIN" --version 2>/dev/null | head -1)"
 
@@ -117,7 +130,11 @@ try { console.log(JSON.parse(fs.readFileSync(file, 'utf8')).version) } catch {}
 JS
 )"
   [ -n "$installed" ] || fail "DSH host does not supply peer $name"
-  [ "$installed" = "$range" ] || fail "DSH host supplies $name@$installed, plugin requires $range"
+  "$NODE_BIN" - "$DSH_PKG" "$installed" "$range" <<'JS' || fail "DSH host supplies $name@$installed, plugin requires $range"
+const path = require('path')
+const semver = require(path.join(process.argv[2], 'node_modules', 'semver'))
+process.exit(semver.satisfies(process.argv[3], process.argv[4], { includePrerelease: true }) ? 0 : 1)
+JS
   pass "host peer $name@$installed"
 done <<< "$PEERS"
 
